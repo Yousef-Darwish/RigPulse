@@ -156,3 +156,30 @@ impl<T: Clone> Watched<T> {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_suggests_closing_what_games_or_work_need() {
+        for name in ["chrome", "msedge.exe", "Steam.exe", "steamwebhelper", "RiotClientServices", "vgc", "EasyAntiCheat_EOS", "svchost", "explorer.exe"] {
+            assert!(never_suggest_closing(name), "{name} must never be suggested");
+        }
+        for name in ["Discord", "Spotify.exe", "OneDrive", "Medal"] {
+            assert!(!never_suggest_closing(name), "{name} may be suggested");
+        }
+    }
+
+    #[test]
+    fn unreadable_config_is_kept_as_config_bad_json() {
+        // The only test in this crate that touches the data folder: point it at a temporary profile.
+        let home = std::env::temp_dir().join(format!("rigpulse-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("RigPulse")).unwrap();
+        std::env::set_var("USERPROFILE", &home);
+        std::fs::write(crate::config_path(), "{ not json").unwrap();
+        assert_eq!(Config::load(), Config::default());
+        assert_eq!(std::fs::read_to_string(home.join("RigPulse").join("config.bad.json")).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

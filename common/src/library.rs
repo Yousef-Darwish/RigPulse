@@ -337,3 +337,18 @@ fn xbox(v: &mut Vec<Game>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_helper;
+
+    #[test]
+    fn helpers_are_caught_and_games_are_not() {
+        for exe in ["UnityCrashHandler64.exe", "CrashReportClient.exe", "EasyAntiCheat_EOS_Setup.exe", "steamwebhelper.exe", "RiotClientServices.exe"] {
+            assert!(is_helper(exe), "{exe} is a helper");
+        }
+        for exe in ["CrashBandicootNSaneTrilogy.exe", "VALORANT-Win64-Shipping.exe", "Cyberpunk2077.exe", "REPO.exe", "deadlock.exe"] {
+            assert!(!is_helper(exe), "{exe} is a game");
+        }
+    }
+}

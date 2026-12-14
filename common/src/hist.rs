@@ -67,3 +67,30 @@ pub fn slice_low_fps(frames_ms: &mut Vec<f64>, pct: f64) -> Option<f64> {
     let (_, v, _) = frames_ms.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
     Some(1000.0 / *v)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lows_come_from_the_slowest_frames() {
+        // 990 frames at 10 ms and 10 frames at 40 ms: average ~97 FPS, 1% low = 25 FPS (40 ms), 0.1% low too.
+        let mut h = FrameHist::default();
+        (0..990).for_each(|_| h.add(10.0));
+        (0..10).for_each(|_| h.add(40.0));
+        assert_eq!(h.count(), 1000);
+        assert!((h.avg_fps().unwrap() - 1000.0 * 1000.0 / 10_300.0).abs() < 0.01);
+        assert!((h.low_fps(1.0).unwrap() - 1000.0 / 10.05).abs() < 0.1, "{:?}", h.low_fps(1.0)); // 99th pct = 10 ms bin
+        assert!((h.low_fps(0.1).unwrap() - 1000.0 / 40.05).abs() < 0.1, "{:?}", h.low_fps(0.1));
+        h.add(f64::NAN);
+        h.add(-1.0);
+        assert_eq!(h.count(), 1000, "invalid frame times are ignored");
+    }
+
+    #[test]
+    fn slice_lows_match_sorted_percentiles() {
+        let mut v: Vec<f64> = (1..=100).map(|i| i as f64).collect(); // 1..100 ms
+        assert_eq!(slice_low_fps(&mut v, 1.0), Some(1000.0 / 99.0));
+        assert_eq!(slice_low_fps(&mut Vec::new(), 1.0), None);
+    }
+}

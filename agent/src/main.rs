@@ -97,7 +97,7 @@ fn main() {
             det.cache.clear();
         }
         // Every 10 s while idle (the loop runs every 2 s); the UI treats 30 s without one as "off".
-        if idle_ticks % 5 == 0 {
+        if idle_ticks.is_multiple_of(5) {
             let _ = db::heartbeat(&store, "idle");
         }
         idle_ticks = idle_ticks.wrapping_add(1);

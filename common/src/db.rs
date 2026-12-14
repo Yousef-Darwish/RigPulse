@@ -336,3 +336,34 @@ pub fn prune(st: &Store, keep_days: u32, max_mb: u64) -> usize {
     }
     removed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_line_round_trip() {
+        let s = Sample { t: 1_700_000_000_123, fps: Some(143.96), cpu: Some(41.25), gpu_reasons: Some(4), fg: true, gpu_vram_gb: Some(6.5), ..Default::default() };
+        let line = s.to_line();
+        assert_eq!(line.matches(',').count() + 1, SAMPLE_HEADER.trim_end().split(',').count());
+        let back = Sample::from_line(&line).unwrap();
+        assert_eq!(back.t, s.t);
+        assert_eq!(back.fps, Some(144.0)); // stored with 1 decimal: "144.0"
+        assert_eq!(back.cpu, Some(41.2));
+        assert_eq!(back.gpu_reasons, Some(4));
+        assert!(back.fg);
+        assert_eq!(back.gpu_vram_gb, Some(6.5));
+        assert_eq!(back.ping_gw, None, "empty cell = not measured");
+        assert!(Sample::from_line(SAMPLE_HEADER).is_none(), "header row is skipped");
+    }
+
+    #[test]
+    fn schema_1_rows_still_read() {
+        // 22 columns, before gpu_vram_gb was added.
+        let line = "1700000000000,60.0,50.0,40.0,20.00,30.0,50.0,40.0,5.00,3200,25.0,100,80,70,1800,90.0,4,55,8.00,3,20,1";
+        let s = Sample::from_line(line).unwrap();
+        assert_eq!(s.fps, Some(60.0));
+        assert!(s.fg);
+        assert_eq!(s.gpu_vram_gb, None);
+    }
+}

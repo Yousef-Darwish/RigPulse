@@ -110,3 +110,26 @@ pub mod gpu_reason {
     pub const HW_POWER_BRAKE: u64 = 0x80;
     pub const THERMAL_ANY: u64 = HW_SLOWDOWN | SW_THERMAL | HW_THERMAL;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::pick_gpu;
+
+    fn pick(names: &[&str]) -> String {
+        pick_gpu(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn discrete_gpu_wins_over_integrated() {
+        // This PC (registry order): Intel iGPU first, NVIDIA second.
+        assert_eq!(pick(&["Intel(R) Graphics", "NVIDIA GeForce RTX 5070 Ti Laptop GPU"]), "NVIDIA GeForce RTX 5070 Ti Laptop GPU");
+        // Intel Arc iGPU (Core Ultra H) vs NVIDIA; AMD iGPU vs Radeon RX; AMD iGPU vs NVIDIA.
+        assert_eq!(pick(&["Intel(R) Arc(TM) Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"]), "NVIDIA GeForce RTX 4060 Laptop GPU");
+        assert_eq!(pick(&["AMD Radeon(TM) Graphics", "AMD Radeon RX 7600M XT"]), "AMD Radeon RX 7600M XT");
+        assert_eq!(pick(&["AMD Radeon 780M Graphics", "NVIDIA GeForce RTX 4070"]), "NVIDIA GeForce RTX 4070");
+        assert_eq!(pick(&["Intel(R) UHD Graphics", "Intel(R) Arc(TM) A770 Graphics"]), "Intel(R) Arc(TM) A770 Graphics");
+        // Only an integrated GPU: still named.
+        assert_eq!(pick(&["Intel(R) Arc(TM) Graphics"]), "Intel(R) Arc(TM) Graphics");
+        assert_eq!(pick(&[]), "");
+    }
+}
