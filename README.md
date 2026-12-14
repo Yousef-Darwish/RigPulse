@@ -1,4 +1,4 @@
-<h1 align="center">RigPulse</h1>
+<h1 align="center">giv</h1>
 
 <p align="center">
   A lightweight, ad-free game performance monitor for Windows.<br>
@@ -42,7 +42,7 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 | Guide | For | Covers |
 | --- | --- | --- |
 | [Data format](docs/DATA_FORMAT.md) | Anyone analysing sessions, including AI agents | Every file and column, the summary fields, and how the verdict is worked out |
-| [Install guide for friends](dist/README.txt) | People given the ready-built zip | Installing, Smart App Control, allowing FPS capture, removing |
+| [Install guide](docs/INSTALL.md) | Windows release users | Downloading, installing, enabling FPS capture, removing |
 
 ## How it works
 
@@ -183,8 +183,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | [`common/`](common) | Shared by both programs: data files, settings, game library scan, analysis |
 | [`agent/`](agent) | The collector: game detection, sensors, frame times, ping, app closing, install |
 | [`ui/`](ui) | The window: pages, theme, widgets, charts, live monitor, hardware detection |
-| [`docs/`](docs) | The data format guide |
-| [`dist/`](dist) | Install guide and font licence for the ready-built zip |
+| [`docs/`](docs) | Install and data format guides |
 
 <details>
 <summary>Files</summary>
@@ -226,8 +225,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 │   └── src/                frames, install, main, ping, procs, sensors
 ├── common/
 │   └── src/                config, db, hist, lib, library, report, sysmon
-├── docs/DATA_FORMAT.md
-├── dist/                   README.txt, Inter-font-license.txt
+├── docs/                   DATA_FORMAT.md, INSTALL.md
 ├── ui/
 │   ├── assets/fonts/       Inter-Regular.otf, Inter-SemiBold.otf, OFL.txt
 │   └── src/

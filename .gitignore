@@ -8,8 +8,7 @@ target/
 *.db
 *.db-wal
 *.db-shm
-dist/RigPulse/
-dist/*.zip
+dist/
 
 # Local only: this PC's build folder (contains a Windows user path)
 .cargo/config.toml
@@ -19,3 +18,8 @@ graphify-out/
 
 # Local Graphify merge setting
 .gitattributes
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
