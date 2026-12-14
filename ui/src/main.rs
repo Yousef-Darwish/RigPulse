@@ -58,6 +58,7 @@ struct App {
     live_offset: u64,
     list_at: Option<Instant>,
     live_summary: Option<report::Summary>,
+    live_summary_at: Option<Instant>,
     report: Option<Report>,
     cfg: Config,
     new_game: String,
@@ -115,6 +116,7 @@ impl App {
             live_offset: 0,
             list_at: None,
             live_summary: None,
+            live_summary_at: None,
             report: None,
             cfg: Config::load(),
             new_game: String::new(),
@@ -211,18 +213,23 @@ impl App {
             self.live_sid = active;
             self.live.clear();
             self.live_offset = 0;
+            self.live_summary = None;
+            self.live_summary_at = None;
         }
         if let Some(sid) = active {
+            // The whole session from the game's start, for as long as the game runs (one row per second is
+            // about 3 MB in memory after 4 hours). Only new rows are read each time.
+            let mut grew = false;
             if let Ok((mut new, off)) = db::read_samples(c, sid, self.live_offset) {
+                grew = !new.is_empty();
                 self.live.append(&mut new);
                 self.live_offset = off;
             }
-            // By time, not sample count, so 2 s and 5 s sampling show the same spans.
-            let last_t = self.live.last().map_or(0, |s| s.t);
-            let cut = self.live.partition_point(|s| s.t < last_t - 600_000); // keep the last 10 minutes
-            self.live.drain(..cut);
-            let from = self.live.partition_point(|s| s.t < last_t - 120_000); // summary of the last 2 minutes
-            self.live_summary = Some(report::summarize(&self.live[from..], None, &[]));
+            // Re-analyse the session so far when rows arrived, at most every 5 seconds.
+            if grew && self.live_summary_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
+                self.live_summary = Some(report::summarize(&self.live, None, &[]));
+                self.live_summary_at = Some(Instant::now());
+            }
         } else {
             self.live_summary = None;
         }

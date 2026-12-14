@@ -138,7 +138,8 @@ fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series
     let bg = bg.to_vec();
     plot.show(ui, move |p| {
         for (a, b) in bg {
-            p.span(Span::new("alt-tab", a..=b).fill(MUTED.gamma_multiply(0.07)).border_width(0.0));
+            // No label: the chart title explains the grey bands, and labels overlapped each other and the legend.
+            p.span(Span::new("", a..=b).fill(MUTED.gamma_multiply(0.07)).border_width(0.0));
         }
         for x in markers {
             p.vline(VLine::new("stutter", x).color(RED.gamma_multiply(0.35)).width(1.0));

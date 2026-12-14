@@ -69,7 +69,7 @@ impl App {
         });
         ui.add_space(6.0);
         if let Some(sm) = &self.live_summary {
-            limiter_card(ui, sm, "Right now (last 2 minutes)");
+            limiter_card(ui, sm, "This session so far");
         }
 
         let ghz = |m: Option<f64>| fmt_opt(m.map(|v| v / 1000.0), 2, " GHz");
@@ -126,12 +126,12 @@ impl App {
         let mut show = self.show_charts;
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                section_title(ui, "Last 10 minutes");
+                section_title(ui, "Whole session so far");
                 ui.add_space(12.0);
                 charts::toggles(ui, &mut show);
             });
             charts::stack(ui, "live", &self.live, start, &show, &ChartOpts {
-                link: "live", height: 120.0, max_points: 600, interactive: false, markers: &[], y_max: None, threshold: None,
+                link: "live", height: 120.0, max_points: 1200, interactive: false, markers: &[], y_max: None, threshold: None,
             });
         });
         self.show_charts = show;
