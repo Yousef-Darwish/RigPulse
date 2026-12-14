@@ -1,0 +1,16 @@
+[package]
+name = "rigpulse"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rigpulse"
+path = "src/main.rs"
+
+[dependencies]
+rigpulse-common = { path = "../common" }
+serde_json.workspace = true
+windows.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+egui_plot = "0.39"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }

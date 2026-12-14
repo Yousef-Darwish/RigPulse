@@ -1,0 +1,330 @@
+//! Sessions list (month groups, game filter, search, status tags) and the session report.
+
+use super::{heading, split};
+use super::live::limiter_card;
+use crate::charts::{self, ChartOpts};
+use crate::theme::*;
+use crate::{fmt_date, fmt_month, fmt_time, widgets, App};
+use eframe::egui::{self, RichText};
+use rigpulse_common::db;
+use rigpulse_common::report::{self, Severity};
+
+impl App {
+    pub(crate) fn sessions_page(&mut self, ui: &mut egui::Ui) {
+        if self.report.is_some() {
+            return self.report_view(ui);
+        }
+        heading(ui, "Sessions", "Every game session RigPulse recorded. Open one for the full report.");
+
+        // Filters.
+        let mut games: Vec<String> = self.sessions.iter().map(|s| s.game.clone()).collect();
+        games.sort();
+        games.dedup();
+        ui.horizontal(|ui| {
+            let label = if self.filter_game.is_empty() { "All games".to_string() } else { self.filter_game.clone() };
+            egui::ComboBox::from_id_salt("game-filter").selected_text(label).width(220.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.filter_game, String::new(), "All games");
+                for g in &games {
+                    ui.selectable_value(&mut self.filter_game, g.clone(), g);
+                }
+            });
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search findings, e.g. stutter").desired_width(260.0));
+        });
+        ui.add_space(6.0);
+
+        let q = self.search.to_lowercase();
+        let list: Vec<(db::Session, Option<report::Summary>)> = self
+            .sessions
+            .iter()
+            .filter(|s| self.filter_game.is_empty() || s.game == self.filter_game)
+            .map(|s| (s.clone(), Self::summary_of(s)))
+            .filter(|(s, sm)| {
+                q.is_empty()
+                    || s.game.to_lowercase().contains(&q)
+                    || sm.as_ref().map_or(false, |sm| {
+                        sm.limiter.to_lowercase().contains(&q) || sm.findings.iter().any(|f| f.title.to_lowercase().contains(&q))
+                    })
+            })
+            .collect();
+        if list.is_empty() {
+            card(ui, |ui| {
+                ui.label(muted("No sessions match. Play a game and it appears here."));
+            });
+        }
+        let mut open = None;
+        let mut month = String::new();
+        for (s, sm) in &list {
+            let m = fmt_month(s.start_ms);
+            if m != month {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&m).color(MUTED).strong());
+                month = m;
+            }
+            let clicked = card(ui, |ui| {
+                let mut clicked = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&s.game).size(18.0).strong());
+                    if let Some(sm) = sm {
+                        let top = sm.findings.first();
+                        let (tag, sev) = match top {
+                            Some(f) if f.severity >= Severity::Warn => (f.title.clone(), f.severity),
+                            _ => (sm.limiter.clone(), top.map_or(Severity::Info, |f| f.severity)),
+                        };
+                        widgets::pill(ui, &tag.to_uppercase(), severity_color(sev));
+                    } else if s.end_ms.is_none() {
+                        widgets::pill(ui, "RECORDING", FPS);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        clicked = ui.button("Open report").clicked();
+                        ui.label(muted(fmt_date(s.start_ms)));
+                    });
+                });
+                let dur = s.end_ms.unwrap_or(rigpulse_common::now_ms()) - s.start_ms;
+                let via = if s.detected_by.is_empty() { String::new() } else { format!(" · detected via {}", s.detected_by.replace("library:", "")) };
+                ui.label(muted(format!("{}{}", fmt_dur(dur as f64 / 1000.0), via)));
+                if let Some(sm) = sm {
+                    ui.columns(4, |c| {
+                        stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), FPS);
+                        stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), FPS);
+                        stat(&mut c[2], "Avg CPU", fmt_opt(sm.cpu_avg, 0, "%"), CPU);
+                        stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), GPU);
+                    });
+                }
+                clicked
+            });
+            if clicked {
+                open = Some(s.clone());
+            }
+        }
+        if let Some(s) = open {
+            self.open_report(&s);
+        }
+    }
+
+    fn report_view(&mut self, ui: &mut egui::Ui) {
+        let mut back = false;
+        let mut delete = None;
+        let mut show = self.show_charts;
+        {
+            let r = self.report.as_ref().unwrap();
+            let sm = &r.summary;
+            ui.horizontal(|ui| {
+                if ui.button("Back").clicked() {
+                    back = true;
+                }
+                ui.label(RichText::new(format!("{} session report", r.session.game)).size(26.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new("Delete").color(BAD)).clicked() {
+                        delete = Some(r.sid);
+                    }
+                    ui.label(muted(fmt_date(r.session.start_ms)));
+                });
+            });
+            ui.label(muted(format!(
+                "{} · {} analysed (game in front, rendering) · {}",
+                fmt_dur(sm.duration_s),
+                fmt_dur(sm.analysed_s),
+                if r.session.pc.cpu.is_empty() { String::new() } else { format!("{} · {}", r.session.pc.cpu, r.session.pc.gpu) }
+            )));
+            ui.add_space(6.0);
+            limiter_card(ui, sm, "Session overview");
+
+            // Compared with the previous session of the same game.
+            if let Some((ps, psm)) = &r.previous {
+                card(ui, |ui| {
+                    ui.label(RichText::new(format!("Compared with your previous {} session ({})", r.session.game, fmt_date(ps.start_ms))).strong());
+                    ui.columns(4, |c| {
+                        delta(&mut c[0], "Avg FPS", sm.fps_avg, psm.fps_avg, true);
+                        delta(&mut c[1], "1% low", sm.low1, psm.low1, true);
+                        delta(&mut c[2], "0.1% low", sm.low01, psm.low01, true);
+                        delta(&mut c[3], "Stutters", Some(sm.stutter_count as f64), Some(psm.stutter_count as f64), false);
+                    });
+                });
+            }
+
+            let t0 = r.samples.first().map_or(r.session.start_ms, |s| s.t);
+            split(
+                ui,
+                0.64,
+                |ui| {
+                    card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            section_title(ui, "Session performance");
+                            ui.add_space(12.0);
+                            charts::toggles(ui, &mut show);
+                        });
+                        ui.label(muted("Red lines = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
+                        charts::stack(ui, &format!("r{}", r.sid), &r.samples, t0, &show, &ChartOpts {
+                            link: "report", height: 130.0, max_points: 1500, interactive: true, markers: &sm.stutter_times, y_max: None, threshold: None,
+                        });
+                    });
+                },
+                |ui| {
+                    card(ui, |ui| {
+                        section_title(ui, "Statistics");
+                        ui.columns(2, |c| {
+                            tile(&mut c[0], "Avg FPS", &fmt_opt(sm.fps_avg, 0, ""), Some(&format!("{} stutters", sm.stutter_count)), FPS);
+                            tile(&mut c[1], "1% low", &fmt_opt(sm.low1, 0, ""), Some(if sm.lows_exact { "every frame" } else { "estimated" }), FPS);
+                        });
+                        ui.columns(2, |c| {
+                            tile(&mut c[0], "Avg CPU", &fmt_opt(sm.cpu_avg, 0, "%"), Some(&format!("thread {}", fmt_opt(sm.game_thread_p90, 0, "%"))), CPU);
+                            tile(&mut c[1], "Avg GPU", &fmt_opt(sm.gpu_avg, 0, "%"), Some(&format!("max {}", fmt_opt(sm.gpu_temp_max, 0, " °C"))), GPU);
+                        });
+                    });
+                    card(ui, |ui| {
+                        section_title(ui, "Alert history");
+                        if sm.events.is_empty() {
+                            ui.label(muted("No alerts in this session."));
+                        }
+                        // Grouped by kind: one card per kind with total time, then its time ranges.
+                        let mut kinds: Vec<&str> = sm.events.iter().map(|e| e.title.as_str()).collect();
+                        kinds.dedup();
+                        kinds.sort();
+                        kinds.dedup();
+                        for k in kinds {
+                            let group: Vec<_> = sm.events.iter().filter(|e| e.title == k).collect();
+                            let total: i64 = group.iter().map(|e| e.end_t - e.start_t).sum();
+                            let sev = group.iter().map(|e| e.severity).max().unwrap_or(Severity::Info);
+                            egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    widgets::pill(ui, &k.to_uppercase(), severity_color(sev));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(muted(format!("{}× · {} total", group.len(), fmt_dur(total as f64 / 1000.0))));
+                                    });
+                                });
+                                ui.label(&group[0].detail);
+                                for e in group.iter().take(6) {
+                                    ui.label(muted(format!("{} – {}  ({})", fmt_time(e.start_t), fmt_time(e.end_t), fmt_dur((e.end_t - e.start_t) as f64 / 1000.0))));
+                                }
+                                if group.len() > 6 {
+                                    ui.label(muted(format!("+{} more", group.len() - 6)));
+                                }
+                            });
+                        }
+                    });
+                },
+            );
+
+            // Full breakdown per component (1st/99th percentiles, so loading screens don't show up as "min 2 FPS").
+            let a = report::analysed_samples(&r.samples);
+            let (fps_avg, fps_lo, fps_hi) = report::stat(&a, |s| s.fps);
+            let (cpu_avg, _, cpu_hi) = report::stat(&a, |s| s.cpu);
+            let (thr_avg, _, thr_hi) = report::stat(&a, |s| s.game_thread);
+            let (mhz_avg, mhz_lo, _) = report::stat(&a, |s| s.cpu_mhz);
+            let (w_avg, _, w_hi) = report::stat(&a, |s| s.cpu_w);
+            let (gpu_avg, _, gpu_hi) = report::stat(&a, |s| s.gpu);
+            let (gt_avg, _, gt_hi) = report::stat(&a, |s| s.gpu_temp);
+            let (gw_avg, _, gw_hi) = report::stat(&a, |s| s.gpu_w);
+            let (ram_avg, _, ram_hi) = report::stat(&a, |s| s.ram);
+            let (gb_avg, _, gb_hi) = report::stat(&a, |s| s.ram_used_gb);
+            let ghz = |v: Option<f64>| fmt_opt(v.map(|m| m / 1000.0), 2, " GHz");
+            card(ui, |ui| {
+                section_title(ui, "Full breakdown");
+                ui.label(muted("Low and high are the 1st and 99th percentiles of analysed seconds, so a loading screen can't distort them."));
+                breakdown(ui, "FPS", FPS, &[
+                    ("Average", fmt_opt(fps_avg, 0, "")),
+                    ("Low (1st pct)", fmt_opt(fps_lo, 0, "")),
+                    ("High (99th pct)", fmt_opt(fps_hi, 0, "")),
+                    ("1% / 0.1% lows", format!("{} / {}", fmt_opt(sm.low1, 0, ""), fmt_opt(sm.low01, 0, ""))),
+                ]);
+                breakdown(ui, "CPU", CPU, &[
+                    ("Avg / high load", format!("{} / {}", fmt_opt(cpu_avg, 0, "%"), fmt_opt(cpu_hi, 0, "%"))),
+                    ("Game thread avg / high", format!("{} / {}", fmt_opt(thr_avg, 0, "%"), fmt_opt(thr_hi, 0, "%"))),
+                    ("Clock avg / low", format!("{} / {}", ghz(mhz_avg), ghz(mhz_lo))),
+                    ("Power avg / high", format!("{} / {}", fmt_opt(w_avg, 0, " W"), fmt_opt(w_hi, 0, " W"))),
+                ]);
+                breakdown(ui, "GPU", GPU, &[
+                    ("Avg / high load", format!("{} / {}", fmt_opt(gpu_avg, 0, "%"), fmt_opt(gpu_hi, 0, "%"))),
+                    ("Temp avg / high", format!("{} / {}", fmt_opt(gt_avg, 0, " °C"), fmt_opt(gt_hi, 0, " °C"))),
+                    ("Power avg / high", format!("{} / {}", fmt_opt(gw_avg, 0, " W"), fmt_opt(gw_hi, 0, " W"))),
+                    ("VRAM peak", fmt_opt(sm.gpu_vram_peak, 1, " GB")),
+                ]);
+                breakdown(ui, "Memory and network", RAM, &[
+                    ("RAM avg / high", format!("{} / {}", fmt_opt(ram_avg, 0, "%"), fmt_opt(ram_hi, 0, "%"))),
+                    ("RAM GB avg / high", format!("{} / {}", fmt_opt(gb_avg, 1, ""), fmt_opt(gb_hi, 1, " GB"))),
+                    ("Router ping typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"))),
+                    ("Internet typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"))),
+                ]);
+            });
+
+            card(ui, |ui| {
+                section_title(ui, "Findings");
+                for f in &sm.findings {
+                    egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("•").color(severity_color(f.severity)));
+                            ui.label(RichText::new(&f.title).strong().color(severity_color(f.severity)));
+                        });
+                        ui.label(&f.detail);
+                        if let Some(fix) = &f.fix {
+                            ui.label(RichText::new(format!("Fix: {fix}")).color(ACCENT));
+                        }
+                    });
+                }
+            });
+            if !r.top.is_empty() {
+                card(ui, |ui| {
+                    section_title(ui, "Background apps during the session");
+                    egui::Grid::new("bg").num_columns(3).spacing([40.0, 6.0]).show(ui, |ui| {
+                        ui.label(muted("App"));
+                        ui.label(muted("Avg CPU"));
+                        ui.label(muted("Peak CPU"));
+                        ui.end_row();
+                        for (n, a, m) in &r.top {
+                            ui.label(n);
+                            ui.label(format!("{a:.1}%"));
+                            ui.label(format!("{m:.1}%"));
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        }
+        self.show_charts = show;
+        if back {
+            self.report = None;
+        }
+        if let (Some(sid), Some(c)) = (delete, &self.conn) {
+            let _ = db::delete_session(c, sid);
+            self.report = None;
+            self.last_poll = None;
+            self.toast("Session deleted");
+        }
+    }
+}
+
+fn stat(ui: &mut egui::Ui, label: &str, value: String, c: egui::Color32) {
+    ui.label(muted(label));
+    ui.label(RichText::new(value).size(20.0).strong().color(c));
+}
+
+/// "+12 FPS" style comparison; green when better.
+fn delta(ui: &mut egui::Ui, label: &str, now: Option<f64>, before: Option<f64>, higher_is_better: bool) {
+    ui.label(muted(label));
+    match (now, before) {
+        (Some(n), Some(b)) => {
+            let d = n - b;
+            let good = if higher_is_better { d >= 0.0 } else { d <= 0.0 };
+            ui.label(RichText::new(format!("{n:.0}")).size(20.0).strong());
+            ui.label(RichText::new(format!("{}{d:.0} vs {b:.0}", if d >= 0.0 { "+" } else { "" })).color(if good { GOOD } else { BAD }));
+        }
+        _ => {
+            ui.label(RichText::new("–").size(20.0));
+        }
+    }
+}
+
+fn breakdown(ui: &mut egui::Ui, title: &str, c: egui::Color32, items: &[(&str, String)]) {
+    egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(title).strong().color(c));
+        ui.columns(items.len(), |cols| {
+            for (i, (k, v)) in items.iter().enumerate() {
+                cols[i].label(muted(*k));
+                cols[i].label(RichText::new(v).size(17.0).strong());
+            }
+        });
+    });
+}

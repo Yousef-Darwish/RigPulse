@@ -1,0 +1,15 @@
+[package]
+name = "rigpulse-agent"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rigpulse-agent"
+path = "src/main.rs"
+
+[dependencies]
+rigpulse-common = { path = "../common" }
+serde_json.workspace = true
+windows.workspace = true
+ferrisetw = "1.2"
+nvml-wrapper = "0.13"

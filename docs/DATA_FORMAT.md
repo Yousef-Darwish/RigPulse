@@ -1,0 +1,142 @@
+# RigPulse data format (schema 2)
+
+Schema 2 added the `gpu_vram_gb` column at the end of `samples.csv` and `events` to `summary.json`. Schema-1 files (22 columns) are still valid; treat the missing column as empty.
+
+RigPulse records game performance on Windows. This file tells a person or an AI agent how to read its data and diagnose problems. All files are plain text: CSV and JSON, UTF-8, no database.
+
+## Where the data is
+
+`C:\Users\<user>\RigPulse\` (the same folder as this file when copied there)
+
+| Path | What it is |
+|---|---|
+| `config.json` | User settings (games, tracking switches, storage limits) |
+| `library.json` | Installed games found by the launcher scan |
+| `agent.status` | Line 1: last heartbeat (Unix ms). Line 2: `idle` or `recording <game>` |
+| `caps.json` | What works on this PC: `fps_ok` (frame capture allowed), `gpu_source` (`nvml` = NVIDIA full detail, `pdh` = any GPU, usage only, `none`), `gpu_name`, `cpu_power`. Explains empty columns |
+| `agent.log` | Collector log: start, game detected, session ended, errors |
+| `sessions\<id>\` | One folder per game session. `<id>` = start time in Unix ms |
+
+## One session folder
+
+| File | Written | Contents |
+|---|---|---|
+| `meta.json` | At start, again at end | Game, exe, how it was detected, PC specs, settings used |
+| `samples.csv` | One row per sample (default every 1 s), appended live | The measurements, see below |
+| `procs.csv` | Every 5 s | Top background apps by CPU |
+| `summary.json` | When the game exits | Session averages, lows, limiter, findings |
+
+A session with `end_ms: null` in `meta.json` and no `summary.json` is still recording, or was cut off by a crash. The collector closes cut-off sessions at their last sample the next time it starts.
+
+### `meta.json`
+
+```json
+{
+  "schema": 1,
+  "id": 1797260148178,
+  "game": "VALORANT",
+  "exe": "VALORANT-Win64-Shipping.exe",
+  "exe_path": "C:\\Riot Games\\VALORANT\\live\\ShooterGame\\Binaries\\Win64\\VALORANT-Win64-Shipping.exe",
+  "detected_by": "library:Riot",
+  "start_ms": 1797260148178,
+  "end_ms": 1797263748178,
+  "sample_secs": 1,
+  "features": { "fps": true, "game_threads": true, "gpu": true, "ping": true, "background_apps": true },
+  "pc": { "cpu": "Intel(R) Core(TM) Ultra 9 275HX", "cpu_threads": 24, "gpu": "NVIDIA GeForce RTX ...", "ram_gb": 31.4 }
+}
+```
+
+`detected_by` is `library:<launcher>` (found by the install-folder scan) or `list` (matched by exe name in `config.json`). A `false` feature means that sensor was off; its CSV columns are empty.
+
+### `samples.csv`
+
+The first line is the header. An **empty cell means "not measured"** (sensor off, unavailable, or no data that second). It never means zero.
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `t_ms` | Unix ms | Time of the sample |
+| `fps` | frames/s | Frames presented since the previous sample ÷ elapsed time |
+| `low1_fps` | frames/s | 1% low over the **last 60 s**: 1000 ÷ 99th-percentile frame time |
+| `low01_fps` | frames/s | 0.1% low over the last 60 s |
+| `ft_max_ms` | ms | Longest single frame since the previous sample (stutter indicator) |
+| `cpu_pct` | % | Whole CPU, as Task Manager shows it (Windows "% Processor Utility", scales with clock speed) |
+| `core_max_pct` | % | Busiest logical core |
+| `game_thread_pct` | % of one core | Busiest thread of the game process. Near 100 = that thread limits FPS (CPU-bound) |
+| `game_cpu_pct` | % of all cores | The whole game process |
+| `cpu_mhz` | MHz | Actual average CPU clock |
+| `cpu_w` | W | CPU package power (RAPL, from the Windows Energy Meter) |
+| `cpu_limit_pct` | % | Windows "% Performance Limit". 100 = not limited; lower = firmware is limiting the CPU |
+| `gpu_pct` | % | GPU usage (any GPU; on non-NVIDIA cards from the Windows 3D-engine counter) |
+| `gpu_c` | °C | GPU temperature (NVIDIA only) |
+| `gpu_mhz` | MHz | GPU graphics clock (NVIDIA only) |
+| `gpu_w` | W | GPU board power (NVIDIA only) |
+| `gpu_reasons` | bit flags | NVIDIA throttle reasons, see below (NVIDIA only) |
+| `ram_pct` | % | System memory in use |
+| `ram_gb` | GB | System memory in use |
+| `ping_gw_ms` | ms | Ping to the router (the PC↔router link, i.e. Wi-Fi) |
+| `ping_net_ms` | ms | Ping to 1.1.1.1 (the internet). Empty with ping on = no reply (loss) |
+| `fg` | 0/1 | 1 = the game window was in front |
+| `gpu_vram_gb` | GB | GPU memory in use (NVIDIA only; schema 2+) |
+
+`gpu_reasons` bits (NVIDIA NVML): `1` GPU idle · `4` software power cap · `8` hardware slowdown · `32` software thermal · `64` hardware thermal · `128` hardware power brake. Several can be set at once (add them up).
+
+Example:
+
+```csv
+t_ms,fps,low1_fps,low01_fps,ft_max_ms,cpu_pct,core_max_pct,game_thread_pct,game_cpu_pct,cpu_mhz,cpu_w,cpu_limit_pct,gpu_pct,gpu_c,gpu_mhz,gpu_w,gpu_reasons,ram_pct,ram_gb,ping_gw_ms,ping_net_ms,fg
+1797260153122,241.0,168.4,121.9,11.20,38.5,97.0,96.1,9.40,2130,35.2,100,34,64,1650,48.3,4,71,22.30,3,11,1
+```
+
+### `procs.csv`
+
+```csv
+t_ms,cpu_pct,process
+1797260155122,4.2,OneDrive
+```
+
+`cpu_pct` is % of all cores over the last 5 s. Up to 6 rows per timestamp; the game itself is excluded.
+
+### `summary.json`
+
+Written once when the game exits. Built from **analysed seconds only**: game in front, and rendering at 20+ FPS when FPS is available (this leaves out alt-tab, menus while minimised and loading screens). Key fields:
+
+| Field | Meaning |
+|---|---|
+| `duration_s`, `analysed_s` | Session length and the part that was analysed |
+| `fps_avg`, `low1`, `low01` | Over every frame of the analysed time when `lows_exact` is true |
+| `stutter_count`, `stutter_times` | Seconds with a frame over 2.5× the typical frame time and over 25 ms |
+| `game_thread_p90` | 90th percentile of `game_thread_pct` |
+| `cpu_mhz_p50`, `cpu_mhz_peak` | Typical in-game clock vs. the highest the CPU reached in the session |
+| `cpu_w_p50`, `cpu_w_peak` | Same for CPU power |
+| `ping_gw_p50/p99`, `ping_net_p50/p99`, `ping_loss_pct` | Network |
+| `limiter` | One-line verdict on what limited FPS |
+| `findings[]` | `{severity: Good/Info/Warn/Bad, title, detail, fix}` sorted worst first |
+| `events[]` | Alert history: `{kind, severity, title, detail, start_t, end_t}` (Unix ms). Kinds: `fps_drop` (below 70% of typical FPS for 10 s+), `stutter` (3+ stutters within 20 s), `ram` (90%+ for 30 s+), `ping_local`, `ping_net`, `cpu_power` (clock under 75% of peak at flat power for 60 s+), `gpu_thermal`. Same-kind alerts under 2 minutes apart are merged |
+| `gpu_vram_peak` | Highest VRAM use in GB |
+
+`rigpulse-agent.exe --reanalyze` rebuilds every `summary.json` with the current rules (useful after an update).
+
+## How to diagnose (rules RigPulse itself uses)
+
+Use rows with `fg = 1` and `fps >= 20`.
+
+| Pattern | Meaning |
+|---|---|
+| `gpu_pct` ≥ 90 | GPU-bound. Normal; lower graphics settings for more FPS |
+| `gpu_pct` < 85 and `game_thread_pct` ≥ 80 (or `core_max_pct` ≥ 85) | CPU-bound on the game's main thread |
+| `cpu_mhz` well below `cpu_mhz_peak` (under 75%) while `cpu_w` stays flat | CPU held by its **power limit**. On laptops, raise the power mode (e.g. PredatorSense Turbo) |
+| `cpu_limit_pct` < 100 for long stretches | Firmware performance limit (often thermal) |
+| `gpu_reasons` has 8/32/64 while `gpu_pct` is high | GPU thermal throttling |
+| `ft_max_ms` spikes with steady `fps` | Stutters (single long frames). Line them up with `ping_*`, `procs.csv` and `ram_pct` |
+| `ping_gw_ms` spikes | Local Wi-Fi problem (PC↔router) |
+| `ping_net_ms` spikes, `ping_gw_ms` fine | Internet/ISP problem |
+| `fps` flat at one value | Frame cap reached (not a problem) |
+| `ram_pct` ≥ 90 | Memory pressure; check `procs.csv` |
+
+## Reading tips for agents
+
+- Load `samples.csv` with any CSV reader; treat empty cells as missing (NaN), not 0.
+- Time since start: `(t_ms - meta.start_ms) / 1000`.
+- An hour at 1-second samples is about 3,600 rows (about 0.4 MB), so a whole session fits in memory.
+- Compare sessions with `summary.json` first; open `samples.csv` only to explain a finding.
+- When summarising for the user, quote the `limiter`, then the worst findings, with the times of the spikes.

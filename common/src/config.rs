@@ -1,0 +1,127 @@
+use serde::{Deserialize, Serialize};
+
+/// What the collector records. Turning one off skips that sensor entirely (no cost, columns left empty).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Features {
+    /// Frame times from ETW: FPS, 1% / 0.1% lows, stutters.
+    pub fps: bool,
+    /// Per-thread CPU of the game (busiest thread). Costs one thread snapshot per sample.
+    pub game_threads: bool,
+    /// NVIDIA GPU via NVML.
+    pub gpu: bool,
+    /// Ping to router and 1.1.1.1 once a second.
+    pub ping: bool,
+    /// Top background apps every 5 seconds.
+    pub background_apps: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self { fps: true, game_threads: true, gpu: true, ping: true, background_apps: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// Record games found by the library scan (Steam, Riot, Epic, ...).
+    pub auto_detect: bool,
+    /// Extra executable names that start a session (case-insensitive), for games outside any launcher.
+    pub games: Vec<String>,
+    /// Executable names never recorded, even inside a game folder.
+    pub ignore: Vec<String>,
+    /// Executable names closed while a game runs.
+    pub close_during_game: Vec<String>,
+    /// Reopen the closed apps when the game exits.
+    pub reopen_after_game: bool,
+    pub features: Features,
+    /// Seconds between samples (1, 2 or 5).
+    pub sample_secs: u64,
+    /// Sessions older than this are deleted (0 = keep forever).
+    pub keep_days: u32,
+    /// Oldest sessions are deleted when all sessions together exceed this (0 = no limit).
+    pub max_storage_mb: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            auto_detect: true,
+            // Fallback for games whose install path can't be read (some anti-cheats block it).
+            games: ["VALORANT-Win64-Shipping.exe", "League of Legends.exe", "cs2.exe", "r5apex.exe", "FortniteClient-Win64-Shipping.exe"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            ignore: Vec::new(),
+            // Nothing is closed unless the user chooses it in Settings.
+            close_during_game: Vec::new(),
+            reopen_after_game: true,
+            features: Features::default(),
+            sample_secs: 1,
+            keep_days: 90,
+            max_storage_mb: 500,
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Config {
+        let path = crate::config_path();
+        match std::fs::read_to_string(&path) {
+            // Tolerate a byte-order mark (Notepad / PowerShell add one).
+            Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_default(),
+            Err(_) => {
+                let c = Config::default();
+                c.save();
+                c
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let tmp = crate::config_path().with_extension("json.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(tmp, crate::config_path());
+            }
+        }
+    }
+
+    pub fn is_listed_game(&self, exe: &str) -> bool {
+        self.games.iter().any(|g| g.eq_ignore_ascii_case(exe))
+    }
+
+    pub fn is_ignored(&self, exe: &str) -> bool {
+        self.ignore.iter().any(|g| g.eq_ignore_ascii_case(exe))
+    }
+
+    pub fn sample_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.sample_secs.clamp(1, 5))
+    }
+}
+
+/// Re-reads a JSON settings file only when it changed on disk (one metadata call per check).
+pub struct Watched<T> {
+    path: std::path::PathBuf,
+    stamp: Option<std::time::SystemTime>,
+    pub value: T,
+}
+
+impl<T: Clone> Watched<T> {
+    pub fn new(path: std::path::PathBuf, load: impl Fn() -> T) -> Self {
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Self { path, stamp, value: load() }
+    }
+
+    /// Returns true if the file changed and was reloaded.
+    pub fn refresh(&mut self, load: impl Fn() -> T) -> bool {
+        let now = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if now != self.stamp {
+            self.stamp = now;
+            self.value = load();
+            return true;
+        }
+        false
+    }
+}

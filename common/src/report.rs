@@ -1,0 +1,487 @@
+//! Turns a session's samples into a summary and plain-language findings.
+
+use crate::db::Sample;
+use crate::gpu_reason;
+use crate::hist::FrameHist;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Good,
+    Info,
+    Warn,
+    Bad,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub title: String,
+    pub detail: String,
+    pub fix: Option<String>,
+}
+
+/// A stretch of time where something went wrong, e.g. "FPS drop 14:27:10 – 14:33:40".
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub kind: String,
+    pub severity: Severity,
+    pub title: String,
+    pub detail: String,
+    pub start_t: i64,
+    pub end_t: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Summary {
+    pub duration_s: f64,
+    pub analysed_s: f64,
+    pub fps_avg: Option<f64>,
+    pub low1: Option<f64>,
+    pub low01: Option<f64>,
+    /// True when lows come from every frame; false when estimated from 1-second samples.
+    pub lows_exact: bool,
+    pub stutter_count: usize,
+    pub stutter_times: Vec<i64>,
+    pub cpu_avg: Option<f64>,
+    pub core_max_avg: Option<f64>,
+    pub game_thread_p90: Option<f64>,
+    pub cpu_mhz_p50: Option<f64>,
+    pub cpu_mhz_peak: Option<f64>,
+    pub cpu_w_p50: Option<f64>,
+    pub cpu_w_peak: Option<f64>,
+    pub gpu_avg: Option<f64>,
+    pub gpu_temp_max: Option<f64>,
+    pub gpu_w_p50: Option<f64>,
+    pub ram_max: Option<f64>,
+    pub ping_gw_p50: Option<f64>,
+    pub ping_gw_p99: Option<f64>,
+    pub ping_net_p50: Option<f64>,
+    pub ping_net_p99: Option<f64>,
+    pub ping_loss_pct: Option<f64>,
+    pub gpu_vram_peak: Option<f64>,
+    pub limiter: String,
+    pub findings: Vec<Finding>,
+    /// Alert history: time ranges, newest last.
+    pub events: Vec<Event>,
+}
+
+/// Joins seconds where `bad` holds into ranges (gaps up to `gap_ms` bridged), keeping ranges of at least `min_ms`.
+fn ranges(a: &[&Sample], bad: impl Fn(&Sample) -> bool, gap_ms: i64, min_ms: i64) -> Vec<(i64, i64, Vec<usize>)> {
+    // Bridge at least 2.5 sample intervals, so 2- or 5-second sampling doesn't split one problem into many.
+    let mut steps: Vec<f64> = a.windows(2).map(|w| (w[1].t - w[0].t) as f64).collect();
+    let interval = pct(&mut steps, 0.5).unwrap_or(1000.0) as i64;
+    let gap_ms = gap_ms.max(interval * 5 / 2);
+    let mut out: Vec<(i64, i64, Vec<usize>)> = Vec::new();
+    for (i, s) in a.iter().enumerate() {
+        if !bad(s) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(r) if s.t - r.1 <= gap_ms => {
+                r.1 = s.t;
+                r.2.push(i);
+            }
+            _ => out.push((s.t, s.t, vec![i])),
+        }
+    }
+    out.retain(|r| r.1 - r.0 >= min_ms);
+    out
+}
+
+fn dur(ms: i64) -> String {
+    let s = (ms / 1000).max(1);
+    if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{s}s") }
+}
+
+/// Builds the alert history from analysed seconds.
+fn events(sm: &Summary, a: &[&Sample]) -> Vec<Event> {
+    let mut ev = Vec::new();
+    let push = |ev: &mut Vec<Event>, kind: &str, sev: Severity, title: &str, detail: String, r: &(i64, i64, Vec<usize>)| {
+        ev.push(Event { kind: kind.into(), severity: sev, title: title.into(), detail, start_t: r.0, end_t: r.1 })
+    };
+    let typical = pct(&mut a.iter().filter_map(|s| s.fps).collect(), 0.5);
+    if let Some(med) = typical.filter(|m| *m > 30.0) {
+        for r in ranges(a, |s| s.fps.map_or(false, |f| f < med * 0.7), 3_000, 10_000) {
+            let low = r.2.iter().filter_map(|&i| a[i].fps).fold(f64::MAX, f64::min);
+            let d = format!("FPS stayed below {:.0} (70% of your typical {med:.0}) for {} and fell to {low:.0}.", med * 0.7, dur(r.1 - r.0));
+            push(&mut ev, "fps_drop", Severity::Warn, "FPS drop", d, &r);
+        }
+    }
+    let stutter_ft = sm.fps_avg.map(|f| (1000.0 / f * 2.5).max(25.0)).unwrap_or(25.0);
+    for r in ranges(a, |s| s.ft_max.map_or(false, |m| m > stutter_ft), 20_000, 1).into_iter().filter(|r| r.2.len() >= 3) {
+        let worst = r.2.iter().filter_map(|&i| a[i].ft_max).fold(0.0, f64::max);
+        let d = format!("{} stutters within {}; the longest frame took {worst:.0} ms.", r.2.len(), dur(r.1 - r.0));
+        push(&mut ev, "stutter", Severity::Warn, "Stutter burst", d, &r);
+    }
+    for r in ranges(a, |s| s.ram.map_or(false, |v| v >= 90.0), 5_000, 30_000) {
+        let peak = r.2.iter().filter_map(|&i| a[i].ram).fold(0.0, f64::max);
+        push(&mut ev, "ram", Severity::Warn, "High RAM use", format!("Memory stayed at 90%+ for {} (peak {peak:.0}%).", dur(r.1 - r.0)), &r);
+    }
+    let pinged = a.iter().any(|s| s.ping_gw.is_some());
+    for r in ranges(a, |s| pinged && s.ping_gw.map_or(true, |p| p >= 30.0), 3_000, 2_000) {
+        let peak = r.2.iter().filter_map(|&i| a[i].ping_gw).fold(0.0, f64::max);
+        let d = format!("Ping to your router spiked to {peak:.0} ms or got no reply for {}. Local network (Wi-Fi), not the ISP.", dur(r.1 - r.0));
+        push(&mut ev, "ping_local", Severity::Bad, "Local network spike", d, &r);
+    }
+    if let Some(med) = sm.ping_net_p50 {
+        let lim = (med * 3.0).max(60.0);
+        for r in ranges(a, |s| s.ping_gw.map_or(false, |g| g < 30.0) && s.ping_net.map_or(false, |p| p >= lim), 3_000, 2_000) {
+            let peak = r.2.iter().filter_map(|&i| a[i].ping_net).fold(0.0, f64::max);
+            push(&mut ev, "ping_net", Severity::Warn, "Internet ping spike", format!("Internet ping reached {peak:.0} ms for {} while your local network was fine.", dur(r.1 - r.0)), &r);
+        }
+    }
+    if let (Some(peak), Some(w50)) = (sm.cpu_mhz_peak, sm.cpu_w_p50) {
+        for r in ranges(a, |s| s.cpu_mhz.map_or(false, |m| m < peak * 0.75) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9), 5_000, 60_000) {
+            let d = format!("CPU held near {w50:.0} W and below {:.1} GHz for {} by its power limit.", peak * 0.75 / 1000.0, dur(r.1 - r.0));
+            push(&mut ev, "cpu_power", Severity::Warn, "CPU at its power limit", d, &r);
+        }
+    }
+    for r in ranges(a, |s| s.gpu_reasons.map_or(false, |g| (g as u64) & gpu_reason::THERMAL_ANY != 0), 5_000, 10_000) {
+        push(&mut ev, "gpu_thermal", Severity::Bad, "GPU thermal throttling", format!("The GPU slowed itself for heat for {}.", dur(r.1 - r.0)), &r);
+    }
+    ev.sort_by_key(|e| e.start_t);
+    merge_nearby(ev, 120_000)
+}
+
+/// Joins alerts of the same kind less than `gap_ms` apart, so a value hovering around a threshold
+/// reads as one alert ("on and off for 12m") instead of many.
+fn merge_nearby(ev: Vec<Event>, gap_ms: i64) -> Vec<Event> {
+    let mut out: Vec<(Event, usize)> = Vec::new();
+    for e in ev {
+        if let Some((last, n)) = out.iter_mut().rev().find(|(x, _)| x.kind == e.kind) {
+            if e.start_t - last.end_t <= gap_ms {
+                last.end_t = last.end_t.max(e.end_t);
+                last.severity = last.severity.max(e.severity);
+                *n += 1;
+                continue;
+            }
+        }
+        out.push((e, 1));
+    }
+    out.into_iter()
+        .map(|(mut e, n)| {
+            if n > 1 {
+                e.detail = format!("On and off for {} ({n} episodes). First one: {}", dur(e.end_t - e.start_t), e.detail);
+            }
+            e
+        })
+        .collect()
+}
+
+pub fn pct(v: &mut Vec<f64>, p: f64) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let i = (((v.len() - 1) as f64) * p).round() as usize;
+    Some(v[i])
+}
+
+fn avg(v: &[f64]) -> Option<f64> {
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+}
+
+fn col(samples: &[&Sample], f: impl Fn(&Sample) -> Option<f64>) -> Vec<f64> {
+    samples.iter().filter_map(|s| f(s)).filter(|v| v.is_finite()).collect()
+}
+
+/// Seconds that count for analysis: game in front and actually rendering (excludes alt-tab and loading).
+pub fn analysed(s: &Sample) -> bool {
+    s.fg && s.fps.map_or(false, |f| f >= 20.0)
+}
+
+pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f64, f64)]) -> Summary {
+    let mut sm = Summary::default();
+    if all.is_empty() {
+        sm.limiter = "No data yet".into();
+        return sm;
+    }
+    sm.duration_s = (all.last().unwrap().t - all.first().unwrap().t) as f64 / 1000.0;
+    // Games that don't present through DXGI (OpenGL, some Vulkan) have no FPS; analyse all in-focus time then.
+    let has_fps = all.iter().any(|s| s.fps.map_or(false, |f| f > 0.0));
+    let a: Vec<&Sample> = all.iter().filter(|s| if has_fps { analysed(s) } else { s.fg }).collect();
+    sm.analysed_s = a.len() as f64;
+
+    // Frame rate and lows.
+    match hist.filter(|h| h.count() > 100) {
+        Some(h) => {
+            sm.fps_avg = h.avg_fps();
+            sm.low1 = h.low_fps(1.0);
+            sm.low01 = h.low_fps(0.1);
+            sm.lows_exact = true;
+        }
+        None => {
+            sm.fps_avg = avg(&col(&a, |s| s.fps));
+            sm.low1 = pct(&mut col(&a, |s| s.low1), 0.5);
+            sm.low01 = pct(&mut col(&a, |s| s.low01), 0.5);
+        }
+    }
+
+    // Stutters: a frame taking 2.5x the typical frame time and over 25 ms.
+    let median_ft = sm.fps_avg.map(|f| 1000.0 / f).unwrap_or(16.7);
+    for s in &a {
+        if let Some(m) = s.ft_max {
+            if m > (median_ft * 2.5).max(25.0) {
+                sm.stutter_count += 1;
+                if sm.stutter_times.len() < 50 {
+                    sm.stutter_times.push(s.t);
+                }
+            }
+        }
+    }
+
+    sm.cpu_avg = avg(&col(&a, |s| s.cpu));
+    sm.core_max_avg = avg(&col(&a, |s| s.core_max));
+    sm.game_thread_p90 = pct(&mut col(&a, |s| s.game_thread), 0.9);
+    sm.cpu_mhz_p50 = pct(&mut col(&a, |s| s.cpu_mhz), 0.5);
+    // Peak over the whole session (menus included) shows what the CPU *can* reach.
+    sm.cpu_mhz_peak = pct(&mut col(&all.iter().collect::<Vec<_>>(), |s| s.cpu_mhz), 0.98);
+    sm.cpu_w_p50 = pct(&mut col(&a, |s| s.cpu_w), 0.5);
+    sm.cpu_w_peak = pct(&mut col(&all.iter().collect::<Vec<_>>(), |s| s.cpu_w), 0.98);
+    sm.gpu_avg = avg(&col(&a, |s| s.gpu));
+    sm.gpu_temp_max = col(&a, |s| s.gpu_temp).into_iter().reduce(f64::max);
+    sm.gpu_w_p50 = pct(&mut col(&a, |s| s.gpu_w), 0.5);
+    sm.ram_max = col(&a, |s| s.ram).into_iter().reduce(f64::max);
+    let gw = col(&a, |s| s.ping_gw);
+    let net = col(&a, |s| s.ping_net);
+    sm.ping_gw_p50 = pct(&mut gw.clone(), 0.5);
+    sm.ping_gw_p99 = pct(&mut gw.clone(), 0.99);
+    sm.ping_net_p50 = pct(&mut net.clone(), 0.5);
+    sm.ping_net_p99 = pct(&mut net.clone(), 0.99);
+    // Loss only means something when ping was measured at all (the feature can be off).
+    let pinged = if a.iter().any(|s| s.ping_gw.is_some() || s.ping_net.is_some()) { a.len() } else { 0 };
+    if pinged > 0 {
+        let lost: usize = a.iter().map(|s| s.ping_gw.is_none() as usize + s.ping_net.is_none() as usize).sum();
+        sm.ping_loss_pct = Some(lost as f64 * 100.0 / (pinged as f64 * 2.0));
+    }
+
+    sm.gpu_vram_peak = col(&a, |s| s.gpu_vram_gb).into_iter().reduce(f64::max);
+    diagnose(&mut sm, &a, top_bg);
+    sm.events = events(&sm, &a);
+    sm
+}
+
+/// Analysed samples as the report uses them (for breakdown tables in the UI).
+pub fn analysed_samples(all: &[Sample]) -> Vec<&Sample> {
+    let has_fps = all.iter().any(|s| s.fps.map_or(false, |f| f > 0.0));
+    all.iter().filter(|s| if has_fps { analysed(s) } else { s.fg }).collect()
+}
+
+/// Mean, 1st and 99th percentile of one column over analysed samples.
+pub fn stat(a: &[&Sample], f: impl Fn(&Sample) -> Option<f64>) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let v = col(a, f);
+    (avg(&v), pct(&mut v.clone(), 0.01), pct(&mut v.clone(), 0.99))
+}
+
+fn share(a: &[&Sample], f: impl Fn(&Sample) -> bool) -> f64 {
+    if a.is_empty() {
+        return 0.0;
+    }
+    a.iter().filter(|s| f(s)).count() as f64 / a.len() as f64
+}
+
+fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)]) {
+    let mut f = Vec::new();
+    if a.len() < 10 {
+        sm.limiter = "Not enough gameplay recorded yet".into();
+        f.push(Finding {
+            severity: Severity::Info,
+            title: "Needs more gameplay".into(),
+            detail: "Analysis needs at least 10 seconds with the game in front (and rendering at 20+ FPS when FPS is available). Alt-tab and loading time are left out.".into(),
+            fix: None,
+        });
+        sm.findings = f;
+        return;
+    }
+
+    let gpu = sm.gpu_avg.unwrap_or(0.0);
+    let thread = sm.game_thread_p90.unwrap_or(0.0);
+    let core = sm.core_max_avg.unwrap_or(0.0);
+    let fps_vals: Vec<f64> = a.iter().filter_map(|s| s.fps).collect();
+    let capped = {
+        let mut v = fps_vals.clone();
+        match (pct(&mut v.clone(), 0.5), pct(&mut v, 0.9)) {
+            (Some(p50), Some(p90)) => p50 > 30.0 && (p90 - p50) / p50 < 0.03,
+            _ => false,
+        }
+    };
+
+    // 1. What is the main limiter?
+    let cpu_bound = gpu < 85.0 && (thread >= 80.0 || core >= 85.0);
+    sm.limiter = if capped {
+        "FPS cap (frame-rate limit reached)".into()
+    } else if gpu >= 90.0 {
+        "GPU (graphics card fully used)".into()
+    } else if cpu_bound {
+        "CPU (game's main thread)".into()
+    } else if gpu < 85.0 {
+        "CPU / game engine (GPU has headroom)".into()
+    } else {
+        "Balanced".into()
+    };
+    if capped {
+        f.push(Finding {
+            severity: Severity::Good,
+            title: "Frame rate is capped".into(),
+            detail: format!("FPS stays flat around {:.0}, so a limit is holding it, not your hardware.", sm.fps_avg.unwrap_or(0.0)),
+            fix: None,
+        });
+    } else if gpu >= 90.0 {
+        f.push(Finding {
+            severity: Severity::Info,
+            title: "GPU-bound".into(),
+            detail: format!("The graphics card averaged {gpu:.0}% busy. Lower graphics settings or resolution raise FPS."),
+            fix: None,
+        });
+    } else if gpu < 85.0 {
+        f.push(Finding {
+            severity: Severity::Info,
+            title: "CPU-bound".into(),
+            detail: format!(
+                "The GPU averaged only {gpu:.0}% busy while the game's busiest thread reached {thread:.0}% of a core (90th percentile). \
+                 The CPU decides your FPS here, so CPU speed matters most."
+            ),
+            fix: None,
+        });
+    }
+
+    // 2. Is the CPU being held back by its power limit?
+    if let (Some(mhz), Some(peak), Some(w)) = (sm.cpu_mhz_p50, sm.cpu_mhz_peak, sm.cpu_w_p50) {
+        let mut ws: Vec<f64> = a.iter().filter_map(|s| s.cpu_w).collect();
+        let flat = match (pct(&mut ws.clone(), 0.1), pct(&mut ws, 0.9)) {
+            (Some(lo), Some(hi)) => w > 0.0 && (hi - lo) / w < 0.25,
+            _ => false,
+        };
+        if peak > 0.0 && mhz < peak * 0.75 && flat {
+            f.push(Finding {
+                severity: if cpu_bound || gpu < 85.0 { Severity::Bad } else { Severity::Warn },
+                title: "CPU held back by its power limit".into(),
+                detail: format!(
+                    "In game the CPU sat at about {w:.0} W and {:.1} GHz, but it reached {:.1} GHz at other times. \
+                     Its power draw is flat, so a power cap (not the game) is setting the speed.",
+                    mhz / 1000.0,
+                    peak / 1000.0
+                ),
+                fix: Some(
+                    "Plug in and use the highest power mode: Windows Settings > Power > Best performance, plus Turbo/Performance in \
+                     the laptop maker's app (e.g. PredatorSense, Armoury Crate, Legion Space, MSI Center, Alienware Command Center). \
+                     On a desktop, check the CPU power limits in the BIOS."
+                        .into(),
+                ),
+            });
+        }
+    }
+    let limited = share(a, |s| s.cpu_limit.map_or(false, |l| l < 99.0));
+    if limited > 0.2 {
+        f.push(Finding {
+            severity: Severity::Warn,
+            title: "CPU performance limit active".into(),
+            detail: format!("Windows reported a CPU performance limit in {:.0}% of gameplay.", limited * 100.0),
+            fix: Some("Check temperatures and the laptop power mode.".into()),
+        });
+    }
+
+    // 3. GPU throttling.
+    let busy: Vec<&Sample> = a.iter().copied().filter(|s| s.gpu.map_or(false, |g| g >= 80.0)).collect();
+    let thermal = share(&busy, |s| s.gpu_reasons.map_or(false, |r| (r as u64) & gpu_reason::THERMAL_ANY != 0));
+    let power = share(&busy, |s| s.gpu_reasons.map_or(false, |r| (r as u64) & gpu_reason::SW_POWER_CAP != 0));
+    if busy.len() > 10 && thermal > 0.1 {
+        f.push(Finding {
+            severity: Severity::Bad,
+            title: "GPU thermal throttling".into(),
+            detail: format!("The GPU slowed itself for heat in {:.0}% of busy seconds.", thermal * 100.0),
+            fix: Some("Improve airflow: clean dust from vents and fans; on a laptop use a stand or cooling pad, on a desktop check case fans.".into()),
+        });
+    } else if busy.len() > 10 && power > 0.3 {
+        f.push(Finding {
+            severity: Severity::Info,
+            title: "GPU at its power limit".into(),
+            detail: format!(
+                "The GPU hit its power cap in {:.0}% of busy seconds. Normal on laptops; a higher power mode raises the cap.",
+                power * 100.0
+            ),
+            fix: None,
+        });
+    }
+    if let Some(t) = sm.gpu_temp_max.filter(|t| *t >= 87.0) {
+        f.push(Finding {
+            severity: Severity::Warn,
+            title: "GPU running hot".into(),
+            detail: format!("GPU reached {t:.0} °C."),
+            fix: Some("Check fan mode and airflow.".into()),
+        });
+    }
+
+    // 4. Stutter.
+    let per10 = sm.stutter_count as f64 / (sm.analysed_s / 600.0).max(0.1);
+    if sm.stutter_count > 0 && per10 >= 2.0 {
+        f.push(Finding {
+            severity: if per10 >= 6.0 { Severity::Bad } else { Severity::Warn },
+            title: "Stutters".into(),
+            detail: format!("{} seconds contained a long frame (about {per10:.1} per 10 minutes). They are marked on the charts.", sm.stutter_count),
+            fix: None,
+        });
+    }
+
+    // 5. Network.
+    if let Some(p) = sm.ping_gw_p99.filter(|p| *p > 30.0) {
+        f.push(Finding {
+            severity: Severity::Bad,
+            title: "Local network spikes (PC to router)".into(),
+            detail: format!(
+                "Ping to your own router spiked to {p:.0} ms (99th percentile, typical {:.0} ms). This is between the PC and the router, not your ISP.",
+                sm.ping_gw_p50.unwrap_or(0.0)
+            ),
+            fix: Some("On Wi-Fi: use a cable or powerline adapter, move closer to the router, or use the 5/6 GHz band. On a cable: try another cable or router port.".into()),
+        });
+    } else if let (Some(n99), Some(n50)) = (sm.ping_net_p99, sm.ping_net_p50) {
+        if n99 > n50 * 3.0 && n99 > 60.0 {
+            f.push(Finding {
+                severity: Severity::Warn,
+                title: "Internet ping spikes".into(),
+                detail: format!("Ping beyond your router spiked to {n99:.0} ms (typical {n50:.0} ms) while the local link was fine."),
+                fix: Some("Pause downloads and streams on the network; if it persists, it is the ISP.".into()),
+            });
+        }
+    }
+    if let Some(l) = sm.ping_loss_pct.filter(|l| *l > 1.0) {
+        f.push(Finding {
+            severity: Severity::Warn,
+            title: "Packet loss".into(),
+            detail: format!("{l:.1}% of pings got no reply."),
+            fix: None,
+        });
+    }
+
+    // 6. Memory and background apps.
+    if let Some(r) = sm.ram_max.filter(|r| *r >= 90.0) {
+        f.push(Finding {
+            severity: Severity::Warn,
+            title: "RAM nearly full".into(),
+            detail: format!("Memory use peaked at {r:.0}%."),
+            fix: Some("Close browsers, launchers and recorders while playing.".into()),
+        });
+    }
+    let heavy: Vec<String> = top_bg
+        .iter()
+        .filter(|(_, avg, _)| *avg >= 2.0)
+        .take(3)
+        .map(|(n, avg, _)| format!("{n} ({avg:.1}%)"))
+        .collect();
+    if !heavy.is_empty() {
+        f.push(Finding {
+            severity: Severity::Info,
+            title: "Busy background apps".into(),
+            detail: format!("Using CPU while you played: {}.", heavy.join(", ")),
+            fix: Some("Add them to 'Close during games' in Settings if you don't need them.".into()),
+        });
+    }
+
+    if f.iter().all(|x| x.severity <= Severity::Info) {
+        f.push(Finding { severity: Severity::Good, title: "No problems found".into(), detail: "Nothing held this session back beyond the normal limiter.".into(), fix: None });
+    }
+    f.sort_by(|x, y| y.severity.cmp(&x.severity));
+    sm.findings = f;
+}

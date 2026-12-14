@@ -1,0 +1,75 @@
+//! Frame times from ETW: DXGI Present events (the same source PresentMon uses). Needs admin.
+
+use ferrisetw::provider::Provider;
+use ferrisetw::trace::UserTrace;
+use ferrisetw::{EventRecord, SchemaLocator};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+const DXGI: &str = "CA11C036-0102-4A2D-A6AD-F03CFED5D3C9";
+const PRESENT_START: u16 = 42;
+const PRESENT_MPO_START: u16 = 55;
+
+pub struct FrameTrace {
+    trace: Option<UserTrace>,
+    stamps: Arc<Mutex<Vec<i64>>>,
+}
+
+impl FrameTrace {
+    /// Starts a trace that records present timestamps (100 ns units) for `pid` only.
+    pub fn start(pid: u32) -> Result<Self, String> {
+        stop_stale();
+        let stamps = Arc::new(Mutex::new(Vec::with_capacity(1024)));
+        let target = Arc::new(AtomicU32::new(pid));
+        let sink = stamps.clone();
+        let provider = Provider::by_guid(DXGI)
+            .add_callback(move |r: &EventRecord, _: &SchemaLocator| {
+                let id = r.event_id();
+                if (id == PRESENT_START || id == PRESENT_MPO_START) && r.process_id() == target.load(Ordering::Relaxed) {
+                    if let Ok(mut v) = sink.lock() {
+                        v.push(r.raw_timestamp());
+                    }
+                }
+            })
+            .build();
+        let name = TRACE_NAME.to_string();
+        let trace = UserTrace::new()
+            .named(name)
+            .enable(provider)
+            .start_and_process()
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(Self { trace: Some(trace), stamps })
+    }
+
+    /// Takes all timestamps recorded since the last call.
+    pub fn drain(&self) -> Vec<i64> {
+        self.stamps.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
+}
+
+impl Drop for FrameTrace {
+    fn drop(&mut self) {
+        if let Some(t) = self.trace.take() {
+            let _ = t.stop();
+        }
+    }
+}
+
+/// One trace at a time, always under this name.
+const TRACE_NAME: &str = "RigPulse-Frames";
+
+/// Stops a trace left behind by a crashed collector (ETW sessions outlive their process).
+fn stop_stale() {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Diagnostics::Etw::{ControlTraceW, CONTROLTRACE_HANDLE, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES};
+    // Properties struct followed by room for the logger and log-file names.
+    let size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 2 * 1024 * 2;
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    let props = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    unsafe {
+        (*props).Wnode.BufferSize = size as u32;
+        (*props).LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        (*props).LogFileNameOffset = (std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 1024 * 2) as u32;
+        let _ = ControlTraceW(CONTROLTRACE_HANDLE::default(), &HSTRING::from(TRACE_NAME), props, EVENT_TRACE_CONTROL_STOP);
+    }
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.venv/
+__pycache__/
+graphify-out/cache/
+.env
+.env.*
+target/
+*.db
+*.db-wal
+*.db-shm
+dist/RigPulse/
+dist/*.zip
