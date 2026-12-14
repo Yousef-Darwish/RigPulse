@@ -13,10 +13,27 @@ const PRESENT_MPO_START: u16 = 55;
 pub struct FrameTrace {
     trace: Option<UserTrace>,
     stamps: Arc<Mutex<Vec<i64>>>,
+    /// QPC ticks per second. ferrisetw asks ETW for QPC timestamps, whose rate differs between PCs.
+    ticks_per_s: f64,
+}
+
+/// Milliseconds for a span of `ticks` at `ticks_per_s`.
+pub fn ticks_to_ms(ticks: i64, ticks_per_s: f64) -> f64 {
+    ticks as f64 * 1000.0 / ticks_per_s
+}
+
+fn qpc_frequency() -> f64 {
+    let mut f = 0i64;
+    let ok = unsafe { windows::Win32::System::Performance::QueryPerformanceFrequency(&mut f) }.is_ok();
+    if ok && f > 0 {
+        f as f64
+    } else {
+        10_000_000.0
+    }
 }
 
 impl FrameTrace {
-    /// Starts a trace that records present timestamps (100 ns units) for `pid` only.
+    /// Starts a trace that records present timestamps (QPC ticks) for `pid` only.
     pub fn start(pid: u32) -> Result<Self, String> {
         stop_stale();
         let stamps = Arc::new(Mutex::new(Vec::with_capacity(1024)));
@@ -38,7 +55,12 @@ impl FrameTrace {
             .enable(provider)
             .start_and_process()
             .map_err(|e| format!("{e:?}"))?;
-        Ok(Self { trace: Some(trace), stamps })
+        Ok(Self { trace: Some(trace), stamps, ticks_per_s: qpc_frequency() })
+    }
+
+    /// Milliseconds between two timestamps from `drain`.
+    pub fn ms_between(&self, earlier: i64, later: i64) -> f64 {
+        ticks_to_ms(later - earlier, self.ticks_per_s)
     }
 
     /// Takes all timestamps recorded since the last call.
@@ -71,5 +93,17 @@ fn stop_stale() {
         (*props).LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         (*props).LogFileNameOffset = (std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + 1024 * 2) as u32;
         let _ = ControlTraceW(CONTROLTRACE_HANDLE::default(), &HSTRING::from(TRACE_NAME), props, EVENT_TRACE_CONTROL_STOP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ticks_to_ms;
+
+    #[test]
+    fn frame_time_follows_the_clock_rate() {
+        // 6.944 ms (144 FPS) as 10 MHz ticks and as 3.579545 MHz (ACPI PM timer) ticks.
+        assert!((ticks_to_ms(69_444, 10_000_000.0) - 6.9444).abs() < 1e-3);
+        assert!((ticks_to_ms(24_858, 3_579_545.0) - 6.9444).abs() < 1e-3);
     }
 }

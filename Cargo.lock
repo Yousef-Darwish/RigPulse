@@ -1782,6 +1782,7 @@ dependencies = [
  "ferrisetw",
  "nvml-wrapper",
  "rigpulse-common",
+ "serde",
  "serde_json",
  "windows 0.101.0",
 ]

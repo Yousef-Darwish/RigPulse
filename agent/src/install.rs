@@ -98,6 +98,8 @@ pub fn install() -> Result<(), String> {
 
 pub fn uninstall() -> Result<(), String> {
     stop_other_agents();
+    // A collector stopped mid-game hasn't reopened the apps it closed yet.
+    crate::procs::reopen(&crate::procs::take_closed());
     for lnk in [startup_lnk(), menu_lnk()].into_iter().flatten() {
         let _ = std::fs::remove_file(lnk);
     }

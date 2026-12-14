@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
 
@@ -45,13 +45,26 @@ fn process_cpu_100ns(pid: u32) -> Option<u64> {
     }
 }
 
-pub fn is_alive(pid: u32) -> bool {
+/// True while the process runs. If it can't be opened (some anti-cheats block even this), falls back to the
+/// process list, matching the exe name too so a reused pid doesn't count.
+pub fn is_alive(pid: u32, exe: &str) -> bool {
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code).is_ok();
-        let _ = CloseHandle(h);
-        ok && code == 259 // STILL_ACTIVE
+        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code).is_ok();
+            let _ = CloseHandle(h);
+            return ok && code == 259; // STILL_ACTIVE
+        }
+    }
+    list().iter().any(|p| p.pid == pid && p.exe.eq_ignore_ascii_case(exe))
+}
+
+fn terminate(pid: u32) {
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(h, 0);
+            let _ = CloseHandle(h);
+        }
     }
 }
 
@@ -165,33 +178,41 @@ impl ProcSampler {
 }
 
 /// An app closed for a game, with what's needed to reopen it.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Closed {
     pub exe: String,
     pub path: String,
 }
 
-/// PIDs that own a visible top-level window of at least 640x480 (games have one; helpers usually don't).
-pub fn windowed_pids() -> std::collections::HashSet<u32> {
+/// A visible top-level window: (owning pid, handle, width, height).
+type Win = (u32, HWND, i32, i32);
+
+fn visible_windows() -> Vec<Win> {
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible};
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
-        let set = &mut *(lp.0 as *mut std::collections::HashSet<u32>);
+        let out = &mut *(lp.0 as *mut Vec<Win>);
         if IsWindowVisible(h).as_bool() {
             let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_ok() && r.right - r.left >= 640 && r.bottom - r.top >= 480 {
+            if GetWindowRect(h, &mut r).is_ok() {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(h, Some(&mut pid));
-                set.insert(pid);
+                out.push((pid, h, r.right - r.left, r.bottom - r.top));
             }
         }
         BOOL(1)
     }
-    let mut set = std::collections::HashSet::new();
+    let mut out: Vec<Win> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut set as *mut _ as isize));
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut _ as isize));
     }
-    set
+    out
+}
+
+/// PIDs that own a visible top-level window of at least 640x480 (games have one; helpers usually don't).
+pub fn windowed_pids() -> std::collections::HashSet<u32> {
+    visible_windows().into_iter().filter(|w| w.2 >= 640 && w.3 >= 480).map(|w| w.0).collect()
 }
 
 pub fn image_path(pid: u32) -> Option<String> {
@@ -205,34 +226,91 @@ pub fn image_path(pid: u32) -> Option<String> {
     }
 }
 
-/// Closes every running process whose exe is in the list. Returns one entry per distinct app to reopen.
-pub fn close_apps(names: &[String]) -> Vec<Closed> {
-    let mut closed: Vec<Closed> = Vec::new();
-    for p in list() {
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(&p.exe)) {
-            continue;
+/// Closes the listed apps without losing anyone's work. Each app (all processes of one exe) is handled as a whole:
+/// - no visible window (OneDrive, sync services): its processes are ended straight away;
+/// - a visible window: it gets WM_CLOSE and up to 5 s. If its windows are gone by then (closed, or hidden to the
+///   tray like Discord), leftover processes are ended. If a window still shows (a "save changes?" prompt, a
+///   browser's "leave site?"), the app is left running.
+///
+/// Returns the apps to reopen later (one per exe) and the names of apps left running.
+pub fn close_apps(names: &[String]) -> (Vec<Closed>, Vec<String>) {
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let mut apps: Vec<(String, Vec<ProcInfo>)> = Vec::new();
+    for p in list().into_iter().filter(|p| names.iter().any(|n| n.eq_ignore_ascii_case(&p.exe))) {
+        match apps.iter_mut().find(|(exe, _)| exe.eq_ignore_ascii_case(&p.exe)) {
+            Some((_, procs)) => procs.push(p),
+            None => apps.push((p.exe.clone(), vec![p])),
         }
-        let path = image_path(p.pid);
-        unsafe {
-            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, p.pid) {
-                let _ = TerminateProcess(h, 0);
-                let _ = CloseHandle(h);
+    }
+    let path_of = |procs: &[ProcInfo]| procs.iter().find_map(|p| image_path(p.pid));
+    let has_window = |procs: &[ProcInfo], wins: &[Win]| wins.iter().any(|w| procs.iter().any(|p| p.pid == w.0));
+
+    let mut closed = Vec::new();
+    let mut asked = Vec::new();
+    let wins = visible_windows();
+    for (exe, procs) in apps {
+        let path = path_of(&procs);
+        if has_window(&procs, &wins) {
+            for w in wins.iter().filter(|w| procs.iter().any(|p| p.pid == w.0)) {
+                unsafe {
+                    let _ = PostMessageW(Some(w.1), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
             }
-        }
-        if let Some(path) = path {
-            if !closed.iter().any(|c| c.exe.eq_ignore_ascii_case(&p.exe)) {
-                closed.push(Closed { exe: p.exe, path });
+            asked.push((exe, procs, path));
+        } else {
+            procs.iter().for_each(|p| terminate(p.pid));
+            if let Some(path) = path {
+                closed.push(Closed { exe, path });
             }
         }
     }
-    closed
+
+    // Give the asked apps time to close on their own.
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while Instant::now() < deadline && asked.iter().any(|(_, procs, _)| procs.iter().any(|p| is_alive(p.pid, &p.exe))) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let mut left = Vec::new();
+    let wins = visible_windows();
+    for (exe, procs, path) in asked {
+        if has_window(&procs, &wins) {
+            left.push(exe);
+            continue;
+        }
+        procs.iter().filter(|p| is_alive(p.pid, &p.exe)).for_each(|p| terminate(p.pid));
+        if let Some(path) = path {
+            closed.push(Closed { exe, path });
+        }
+    }
+    (closed, left)
 }
 
-/// Reopens closed apps. The collector runs with normal user rights, so they start as the user.
+fn closed_file() -> std::path::PathBuf {
+    rigpulse_common::data_dir().join("closed.json")
+}
+
+/// Remembers closed apps on disk, so they're reopened even if the collector stops before the game ends.
+pub fn save_closed(apps: &[Closed]) {
+    if !apps.is_empty() {
+        let _ = std::fs::write(closed_file(), serde_json::to_string_pretty(apps).unwrap_or_default());
+    }
+}
+
+/// Apps a previous run closed but never reopened (collector stopped mid-game). Clears the record.
+pub fn take_closed() -> Vec<Closed> {
+    let path = closed_file();
+    let apps = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()).unwrap_or_default();
+    let _ = std::fs::remove_file(path);
+    apps
+}
+
+/// Reopens closed apps that aren't running again yet. The collector runs with normal user rights, so they
+/// start as the user.
 pub fn reopen(apps: &[Closed]) {
     use std::os::windows::process::CommandExt;
     const DETACHED: u32 = 0x0000_0008;
-    for app in apps {
+    let running: std::collections::HashSet<String> = list().into_iter().map(|p| p.exe.to_ascii_lowercase()).collect();
+    for app in apps.iter().filter(|a| !running.contains(&a.exe.to_ascii_lowercase())) {
         // Services started by their parent app (e.g. OneDrive.Sync.Service) come back with it.
         if app.exe.to_ascii_lowercase().contains("service") {
             continue;
@@ -242,5 +320,28 @@ pub fn reopen(apps: &[Closed]) {
             cmd.arg("/background");
         }
         let _ = cmd.creation_flags(DETACHED).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unopenable_process_counts_as_alive_while_listed() {
+        // OpenProcess(0) always fails; the snapshot lists pid 0 as "[System Process]".
+        assert!(is_alive(0, "[System Process]"));
+        assert!(!is_alive(0, "game.exe"), "a different exe name must not match");
+    }
+
+    #[test]
+    fn running_and_finished_processes() {
+        let me = std::env::current_exe().unwrap();
+        let exe = me.file_name().unwrap().to_string_lossy().to_string();
+        assert!(is_alive(std::process::id(), &exe));
+        let mut child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!is_alive(pid, "cmd.exe"));
     }
 }

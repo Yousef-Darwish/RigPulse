@@ -132,7 +132,8 @@ impl App {
     }
 
     fn agent_running(&self) -> bool {
-        self.agent.as_ref().map_or(false, |(hb, _)| now_ms() - hb < 15_000)
+        // The collector writes a heartbeat every 10 s while idle and every 5 s while recording.
+        self.agent.as_ref().map_or(false, |(hb, _)| now_ms() - hb < 30_000)
     }
 
     fn poll(&mut self) {

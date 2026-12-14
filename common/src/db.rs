@@ -205,14 +205,16 @@ pub fn end_session(st: &Store, id: i64, end_ms: i64, summary_json: &str) -> io::
     st.write_meta(&m)
 }
 
-/// Sessions left open by a crash or power loss get closed at their last sample.
+/// Sessions left open by a crash or power loss get closed at their last sample, with a summary built from
+/// the stored samples (lows are estimated: the per-frame histogram only exists while recording).
 pub fn close_orphans(st: &Store) -> io::Result<()> {
     for s in sessions(st, i64::MAX)? {
         if s.end_ms.is_none() {
-            let last = samples_since(st, s.id, 0)?.last().map_or(s.start_ms, |x| x.t);
-            let mut m = s.clone();
-            m.end_ms = Some(last);
-            st.write_meta(&m)?;
+            let samples = samples_since(st, s.id, 0)?;
+            let last = samples.last().map_or(s.start_ms, |x| x.t);
+            let top = top_procs(st, s.id, 8).unwrap_or_default();
+            let summary = crate::report::summarize(&samples, None, &top);
+            end_session(st, s.id, last, &serde_json::to_string_pretty(&summary).unwrap_or_default())?;
         }
     }
     Ok(())

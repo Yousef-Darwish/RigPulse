@@ -63,6 +63,12 @@ fn main() {
         Err(e) => return log(&format!("storage open failed: {e}")),
     };
     let _ = db::close_orphans(&store);
+    // Apps closed for a game the last run never got to reopen (stopped mid-game).
+    let pending = procs::take_closed();
+    if !pending.is_empty() {
+        log(&format!("reopening apps left closed by the last run: {}", pending.iter().map(|c| c.exe.as_str()).collect::<Vec<_>>().join(", ")));
+        procs::reopen(&pending);
+    }
 
     // Pick up games installed since last time.
     let mut lib = Library::load();
@@ -84,17 +90,24 @@ fn main() {
 
     let mut libw = Watched::new(rigpulse_common::data_dir().join("library.json"), Library::load);
     let mut det = Detector::default();
+    let mut idle_ticks = 0u32;
     loop {
         // Settings changed in the UI: drop cached decisions.
         if cfg.refresh(Config::load) | libw.refresh(Library::load) {
             det.cache.clear();
         }
-        let _ = db::heartbeat(&store, "idle");
+        // Every 10 s while idle (the loop runs every 2 s); the UI treats 30 s without one as "off".
+        if idle_ticks % 5 == 0 {
+            let _ = db::heartbeat(&store, "idle");
+        }
+        idle_ticks = idle_ticks.wrapping_add(1);
         if let Some(found) = det.find(&cfg.value, &libw.value) {
             log(&format!("game detected: {} ({}) pid {} via {}", found.name, found.exe, found.pid, found.detected_by));
             record(&store, &cfg.value, &found);
             let _ = db::prune(&store, cfg.value.keep_days, cfg.value.max_storage_mb);
             det.cache.clear();
+            det.done.insert(found.pid);
+            idle_ticks = 0;
         }
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -129,13 +142,17 @@ struct Found {
 #[derive(Default)]
 struct Detector {
     cache: HashMap<u32, Option<(String, String, String)>>, // pid -> (game name, source, exe path)
+    /// Processes already recorded: one process never starts a second session.
+    done: HashSet<u32>,
 }
 
 impl Detector {
     fn find(&mut self, cfg: &Config, lib: &Library) -> Option<Found> {
-        let list = procs::list();
+        let mut list = procs::list();
         let alive: HashSet<u32> = list.iter().map(|p| p.pid).collect();
         self.cache.retain(|pid, _| alive.contains(pid));
+        self.done.retain(|pid| alive.contains(pid));
+        list.retain(|p| !self.done.contains(&p.pid));
 
         for p in &list {
             if cfg.is_listed_game(&p.exe) && !cfg.is_ignored(&p.exe) {
@@ -255,10 +272,24 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
     };
     let pid = found.pid;
 
-    let closed = procs::close_apps(&cfg.close_during_game);
-    if !closed.is_empty() {
-        log(&format!("closed for game: {}", closed.iter().map(|c| c.exe.as_str()).collect::<Vec<_>>().join(", ")));
-    }
+    // Closing politely can take a few seconds, so it runs beside the recording.
+    let names = cfg.close_during_game.clone();
+    let remember = cfg.reopen_after_game;
+    let closer = (!names.is_empty()).then(|| {
+        std::thread::spawn(move || {
+            let (closed, left) = procs::close_apps(&names);
+            if remember {
+                procs::save_closed(&closed);
+            }
+            if !closed.is_empty() {
+                log(&format!("closed for game: {}", closed.iter().map(|c| c.exe.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            if !left.is_empty() {
+                log(&format!("left running (a window stayed open, maybe unsaved work): {}", left.join(", ")));
+            }
+            closed
+        })
+    });
 
     let trace = if f.fps {
         frames::FrameTrace::start(pid).map_err(|e| log(&format!("frame trace unavailable: {e}"))).ok()
@@ -278,7 +309,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
     let mut next = Instant::now() + interval;
     let mut last_tick = Instant::now();
 
-    while procs::is_alive(pid) {
+    while procs::is_alive(pid, &found.exe) {
         let now_i = Instant::now();
         if next > now_i {
             std::thread::sleep(next - now_i);
@@ -297,7 +328,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
             let mut fts = Vec::with_capacity(stamps.len());
             for s in &stamps {
                 if let Some(prev) = last_stamp {
-                    let ms = (s - prev) as f64 / 10_000.0;
+                    let ms = tr.ms_between(prev, *s);
                     if ms > 0.0 && ms < 5_000.0 {
                         fts.push(ms);
                     }
@@ -369,8 +400,10 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
     let _ = db::end_session(store, sid, now_ms(), &json);
     log(&format!("session {sid} ended: {} samples", samples.len()));
 
+    let closed = closer.and_then(|h| h.join().ok()).unwrap_or_default();
     if cfg.reopen_after_game && !closed.is_empty() {
         std::thread::sleep(Duration::from_secs(3));
         procs::reopen(&closed);
     }
+    let _ = procs::take_closed(); // reopened (or not wanted): clear the record
 }
