@@ -1,4 +1,4 @@
-<h1 align="center">giv</h1>
+<h1 align="center">RigPulse</h1>
 
 <p align="center">
   A lightweight, ad-free game performance monitor for Windows.<br>
