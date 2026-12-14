@@ -1,9 +1,7 @@
 node_modules/
-dist/
 build/
 .venv/
 __pycache__/
-graphify-out/cache/
 .env
 .env.*
 target/
@@ -12,3 +10,9 @@ target/
 *.db-shm
 dist/RigPulse/
 dist/*.zip
+
+# Local only: this PC's build folder (contains a Windows user path)
+.cargo/config.toml
+
+# Local code map (Graphify); regenerated on each machine
+graphify-out/

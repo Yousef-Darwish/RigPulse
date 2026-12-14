@@ -2,6 +2,9 @@
 name = "rigpulse"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RigPulse window: live monitoring, session reports, game library and system details"
 
 [[bin]]
 name = "rigpulse"
@@ -10,7 +13,23 @@ path = "src/main.rs"
 [dependencies]
 rigpulse-common = { path = "../common" }
 serde_json.workspace = true
-windows.workspace = true
+# WinINet only for the window: it downloads missing game covers. The collector has no download code.
+# System page: screens, input devices, drives, Wi-Fi and power. Read-only queries, window only.
+windows = { workspace = true, features = [
+    "Win32_Networking_WinInet",
+    "Win32_Devices_Display",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Power",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Graphics_Dwm",
+] }
+# Performance page: NVIDIA GPU temperature, clocks and VRAM (loads nvml.dll at run time; other GPUs use Windows counters).
+nvml-wrapper = "0.13"
+winreg = "0.56"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 egui_plot = "0.39"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }

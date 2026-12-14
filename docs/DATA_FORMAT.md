@@ -11,7 +11,8 @@ RigPulse records game performance on Windows. This file tells a person or an AI 
 | Path | What it is |
 |---|---|
 | `config.json` | User settings (games, tracking switches, storage limits) |
-| `library.json` | Installed games found by the launcher scan |
+| `library.json` | Installed games found by the launcher scan: name, launcher, install folder, record on/off, artwork (`art`, `art_kind`: `cover`, `wide` or `icon`) and `steam_appid` for Steam games |
+| `art\` | Covers the window downloaded once for games whose launcher keeps none (`<launcher>-<name>.jpg`, 600×900 at most), from the Microsoft Store catalogue or Steam. A `.none` file marks a game with no cover found; it is tried again after 30 days. Delete a file to fetch it again |
 | `agent.status` | Line 1: last heartbeat (Unix ms), written every 10 s while idle and about every 5 s while recording. Line 2: `idle` or `recording <game>` |
 | `caps.json` | What works on this PC: `fps_ok` (frame capture allowed), `gpu_source` (`nvml` = NVIDIA full detail, `pdh` = any GPU, usage only, `none`), `gpu_name`, `cpu_power`. Explains empty columns |
 | `agent.log` | Collector log: start, game detected, session ended, apps closed or left running, errors |

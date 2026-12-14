@@ -72,7 +72,7 @@ impl App {
                         };
                         widgets::pill(ui, &tag.to_uppercase(), severity_color(sev));
                     } else if s.end_ms.is_none() {
-                        widgets::pill(ui, "RECORDING", FPS);
+                        widgets::pill(ui, "RECORDING", CELADON);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         clicked = ui.button("Open report").clicked();
@@ -84,10 +84,10 @@ impl App {
                 ui.label(muted(format!("{}{}", fmt_dur(dur as f64 / 1000.0), via)));
                 if let Some(sm) = sm {
                     ui.columns(4, |c| {
-                        stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), FPS);
-                        stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), FPS);
-                        stat(&mut c[2], "Avg CPU", fmt_opt(sm.cpu_avg, 0, "%"), CPU);
-                        stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), GPU);
+                        stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg));
+                        stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1));
+                        stat(&mut c[2], "Avg CPU", fmt_opt(sm.cpu_avg, 0, "%"), load_color(sm.cpu_avg));
+                        stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg));
                     });
                 }
                 clicked
@@ -116,7 +116,7 @@ impl App {
                 if ui.button("Back").clicked() {
                     back = true;
                 }
-                ui.label(RichText::new(format!("{} session report", r.session.game)).size(26.0).strong());
+                ui.label(RichText::new(format!("{} session report", r.session.game)).size(26.0).family(semibold_family()).color(CELADON));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // A session still recording has open files; it can be deleted once it ends.
                     if r.session.end_ms.is_some() {
@@ -124,11 +124,11 @@ impl App {
                             if ui.button("Cancel").clicked() {
                                 cancel_delete = true;
                             }
-                            if ui.button(RichText::new("Yes, delete").color(BAD)).clicked() {
+                            if ui.button(RichText::new("Yes, delete").color(RED)).clicked() {
                                 delete = Some(r.sid);
                             }
-                            ui.label(RichText::new("Delete this session permanently?").color(BAD));
-                        } else if ui.button(RichText::new("Delete").color(BAD)).clicked() {
+                            ui.label(RichText::new("Delete this session permanently?").color(RED));
+                        } else if ui.button(RichText::new("Delete").color(RED)).clicked() {
                             ask_delete = true;
                         }
                     }
@@ -168,7 +168,7 @@ impl App {
                             ui.add_space(12.0);
                             charts::toggles(ui, &mut show);
                         });
-                        ui.label(muted("Red lines = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
+                        ui.label(muted("Lines turn green, orange or red at the same limits as the numbers; a chart's second line is fainter · thin red bars = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
                         charts::stack(ui, &format!("r{}", r.sid), &r.samples, t0, &show, &ChartOpts {
                             link: "report", height: 130.0, max_points: 1500, interactive: true, markers: &sm.stutter_times, y_max: None, threshold: None,
                         });
@@ -178,12 +178,12 @@ impl App {
                     card(ui, |ui| {
                         section_title(ui, "Statistics");
                         ui.columns(2, |c| {
-                            tile(&mut c[0], "Avg FPS", &fmt_opt(sm.fps_avg, 0, ""), Some(&format!("{} stutters", sm.stutter_count)), FPS);
-                            tile(&mut c[1], "1% low", &fmt_opt(sm.low1, 0, ""), Some(if sm.lows_exact { "every frame" } else { "estimated" }), FPS);
+                            tile(&mut c[0], "Avg FPS", &fmt_opt(sm.fps_avg, 0, ""), Some(&format!("{} stutters", sm.stutter_count)), fps_color(sm.fps_avg));
+                            tile(&mut c[1], "1% low", &fmt_opt(sm.low1, 0, ""), Some(if sm.lows_exact { "every frame" } else { "estimated" }), low_color(sm.low1));
                         });
                         ui.columns(2, |c| {
-                            tile(&mut c[0], "Avg CPU", &fmt_opt(sm.cpu_avg, 0, "%"), Some(&format!("thread {}", fmt_opt(sm.game_thread_p90, 0, "%"))), CPU);
-                            tile(&mut c[1], "Avg GPU", &fmt_opt(sm.gpu_avg, 0, "%"), Some(&format!("max {}", fmt_opt(sm.gpu_temp_max, 0, " °C"))), GPU);
+                            tile(&mut c[0], "Avg CPU", &fmt_opt(sm.cpu_avg, 0, "%"), Some(&format!("thread {}", fmt_opt(sm.game_thread_p90, 0, "%"))), load_color(sm.cpu_avg));
+                            tile(&mut c[1], "Avg GPU", &fmt_opt(sm.gpu_avg, 0, "%"), Some(&format!("max {}", fmt_opt(sm.gpu_temp_max, 0, " °C"))), gpu_color(sm.gpu_avg));
                         });
                     });
                     card(ui, |ui| {
@@ -200,7 +200,7 @@ impl App {
                             let group: Vec<_> = sm.events.iter().filter(|e| e.title == k).collect();
                             let total: i64 = group.iter().map(|e| e.end_t - e.start_t).sum();
                             let sev = group.iter().map(|e| e.severity).max().unwrap_or(Severity::Info);
-                            egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                            egui::Frame::new().fill(CARD_HI).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(10).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     widgets::pill(ui, &k.to_uppercase(), severity_color(sev));
@@ -237,25 +237,25 @@ impl App {
             card(ui, |ui| {
                 section_title(ui, "Full breakdown");
                 ui.label(muted("Low and high are the 1st and 99th percentiles of analysed seconds, so a loading screen can't distort them."));
-                breakdown(ui, "FPS", FPS, &[
+                breakdown(ui, "FPS", CELADON, &[
                     ("Average", fmt_opt(fps_avg, 0, "")),
                     ("Low (1st pct)", fmt_opt(fps_lo, 0, "")),
                     ("High (99th pct)", fmt_opt(fps_hi, 0, "")),
                     ("1% / 0.1% lows", format!("{} / {}", fmt_opt(sm.low1, 0, ""), fmt_opt(sm.low01, 0, ""))),
                 ]);
-                breakdown(ui, "CPU", CPU, &[
+                breakdown(ui, "CPU", CELADON, &[
                     ("Avg / high load", format!("{} / {}", fmt_opt(cpu_avg, 0, "%"), fmt_opt(cpu_hi, 0, "%"))),
                     ("Game thread avg / high", format!("{} / {}", fmt_opt(thr_avg, 0, "%"), fmt_opt(thr_hi, 0, "%"))),
                     ("Clock avg / low", format!("{} / {}", ghz(mhz_avg), ghz(mhz_lo))),
                     ("Power avg / high", format!("{} / {}", fmt_opt(w_avg, 0, " W"), fmt_opt(w_hi, 0, " W"))),
                 ]);
-                breakdown(ui, "GPU", GPU, &[
+                breakdown(ui, "GPU", CELADON, &[
                     ("Avg / high load", format!("{} / {}", fmt_opt(gpu_avg, 0, "%"), fmt_opt(gpu_hi, 0, "%"))),
                     ("Temp avg / high", format!("{} / {}", fmt_opt(gt_avg, 0, " °C"), fmt_opt(gt_hi, 0, " °C"))),
                     ("Power avg / high", format!("{} / {}", fmt_opt(gw_avg, 0, " W"), fmt_opt(gw_hi, 0, " W"))),
                     ("VRAM peak", fmt_opt(sm.gpu_vram_peak, 1, " GB")),
                 ]);
-                breakdown(ui, "Memory and network", RAM, &[
+                breakdown(ui, "Memory and network", CELADON, &[
                     ("RAM avg / high", format!("{} / {}", fmt_opt(ram_avg, 0, "%"), fmt_opt(ram_hi, 0, "%"))),
                     ("RAM GB avg / high", format!("{} / {}", fmt_opt(gb_avg, 1, ""), fmt_opt(gb_hi, 1, " GB"))),
                     ("Router ping typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"))),
@@ -266,15 +266,15 @@ impl App {
             card(ui, |ui| {
                 section_title(ui, "Findings");
                 for f in &sm.findings {
-                    egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                    egui::Frame::new().fill(CARD_HI).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("•").color(severity_color(f.severity)));
-                            ui.label(RichText::new(&f.title).strong().color(severity_color(f.severity)));
+                            widgets::severity_badge(ui, f.severity);
+                            ui.label(RichText::new(&f.title).strong());
                         });
                         ui.label(&f.detail);
                         if let Some(fix) = &f.fix {
-                            ui.label(RichText::new(format!("Fix: {fix}")).color(ACCENT));
+                            ui.label(RichText::new(format!("Fix: {fix}")).color(CELADON));
                         }
                     });
                 }
@@ -320,7 +320,7 @@ impl App {
 
 fn stat(ui: &mut egui::Ui, label: &str, value: String, c: egui::Color32) {
     ui.label(muted(label));
-    ui.label(RichText::new(value).size(20.0).strong().color(c));
+    ui.label(RichText::new(value).size(20.0).family(semibold_family()).color(c));
 }
 
 /// "+12 FPS" style comparison; green when better.
@@ -331,7 +331,7 @@ fn delta(ui: &mut egui::Ui, label: &str, now: Option<f64>, before: Option<f64>, 
             let d = n - b;
             let good = if higher_is_better { d >= 0.0 } else { d <= 0.0 };
             ui.label(RichText::new(format!("{n:.0}")).size(20.0).strong());
-            ui.label(RichText::new(format!("{}{d:.0} vs {b:.0}", if d >= 0.0 { "+" } else { "" })).color(if good { GOOD } else { BAD }));
+            ui.label(RichText::new(format!("{}{d:.0} vs {b:.0}", if d >= 0.0 { "+" } else { "" })).color(if good { GREEN } else { RED }));
         }
         _ => {
             ui.label(RichText::new("–").size(20.0));
@@ -340,9 +340,14 @@ fn delta(ui: &mut egui::Ui, label: &str, now: Option<f64>, before: Option<f64>, 
 }
 
 fn breakdown(ui: &mut egui::Ui, title: &str, c: egui::Color32, items: &[(&str, String)]) {
-    egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
+    egui::Frame::new().fill(CARD_HI).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(12).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).strong().color(c));
+        // Title in the text colour (the deeper measurement colours are too dark for small text); a dot carries the colour.
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, c);
+            ui.label(RichText::new(title).strong());
+        });
         ui.columns(items.len(), |cols| {
             for (i, (k, v)) in items.iter().enumerate() {
                 cols[i].label(muted(*k));

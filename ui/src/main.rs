@@ -4,7 +4,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod charts;
+mod covers;
+mod monitor;
 mod pages;
+mod system;
 mod theme;
 mod widgets;
 
@@ -20,9 +23,12 @@ use widgets::Icon;
 enum Tab {
     Home,
     Live,
+    Performance,
     Sessions,
     Library,
+    System,
     Settings,
+    Colours,
 }
 
 struct Report {
@@ -59,6 +65,19 @@ struct App {
     new_ignore: String,
     lib: Library,
     scan_rx: Option<std::sync::mpsc::Receiver<(Library, usize)>>,
+    /// Background cover download after a scan; sends how many covers were saved.
+    covers_rx: Option<std::sync::mpsc::Receiver<usize>>,
+    /// This PC's hardware (System page, rating limits); read once on a background thread at start.
+    system: Option<system::SystemInfo>,
+    system_rx: Option<std::sync::mpsc::Receiver<system::SystemInfo>>,
+    /// Performance page: the sampler thread runs only while `perf_active` is set (page open).
+    perf_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    perf_rx: Option<std::sync::mpsc::Receiver<monitor::Snapshot>>,
+    perf: Option<monitor::Snapshot>,
+    proc_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    show_cores: bool,
+    proc_by_mem: bool,
+    proc_show_all: bool,
     storage: (u64, usize),
     storage_at: Option<Instant>,
     caps: Option<Caps>,
@@ -81,6 +100,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         theme::apply(&cc.egui_ctx);
+        theme::fonts(&cc.egui_ctx);
         let mut app = Self {
             conn: db::open_rw().ok(),
             tab: Tab::Home,
@@ -102,6 +122,16 @@ impl App {
             new_ignore: String::new(),
             lib: Library::load(),
             scan_rx: None,
+            covers_rx: None,
+            system: None,
+            system_rx: None,
+            perf_active: Default::default(),
+            perf_rx: None,
+            perf: None,
+            proc_icons: Default::default(),
+            show_cores: false,
+            proc_by_mem: false,
+            proc_show_all: false,
             storage: (0, 0),
             storage_at: None,
             caps: Caps::load(),
@@ -120,6 +150,7 @@ impl App {
         };
         // Check for newly installed games every time the window opens (in the background).
         app.start_scan();
+        app.detect_system();
         // `--page home|live|sessions|library|settings|report` opens straight on a page (shortcuts, testing).
         let args: Vec<String> = std::env::args().collect();
         if let Some(p) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
@@ -128,6 +159,9 @@ impl App {
                 "sessions" | "report" => Tab::Sessions,
                 "library" => Tab::Library,
                 "settings" => Tab::Settings,
+                "colours" => Tab::Colours,
+                "system" => Tab::System,
+                "performance" => Tab::Performance,
                 _ => Tab::Home,
             };
             if p == "report" {
@@ -266,6 +300,23 @@ impl App {
                 if new > 0 {
                     self.toast(format!("{new} new game(s) added to your library"));
                 }
+                if self.cfg.download_covers && self.lib.games.iter().any(|g| g.art_kind != "cover") {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let games = self.lib.games.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(covers::fetch_missing(&games));
+                    });
+                    self.covers_rx = Some(rx);
+                }
+            }
+        }
+        if let Some(rx) = &self.covers_rx {
+            if let Ok(saved) = rx.try_recv() {
+                self.covers_rx = None;
+                if saved > 0 {
+                    library::apply_cached_covers(&mut self.lib.games, &library::art_dir());
+                    self.lib.save();
+                }
             }
         }
     }
@@ -326,16 +377,19 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(RichText::new("Rig").size(22.0).strong().color(TEXT));
-            ui.label(RichText::new("Pulse").size(22.0).strong().color(FPS));
+            ui.label(RichText::new("Rig").size(22.0).family(semibold_family()).color(TEXT));
+            ui.label(RichText::new("Pulse").size(22.0).family(semibold_family()).color(GOLD));
         });
         ui.add_space(18.0);
         let live_label = if self.live_sid.is_some() { "Live  •" } else { "Live" };
         for (t, icon, label) in [
             (Tab::Home, Icon::Home, "Home"),
             (Tab::Live, Icon::Live, live_label),
+            (Tab::Performance, Icon::Performance, "Performance"),
             (Tab::Sessions, Icon::Sessions, "Sessions"),
             (Tab::Library, Icon::Library, "Library"),
+            (Tab::System, Icon::System, "System"),
+            (Tab::Colours, Icon::Colours, "Colours"),
         ] {
             if widgets::nav_item(ui, icon, label, self.tab == t) {
                 self.tab = t;
@@ -347,9 +401,9 @@ impl App {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(8.0);
             let (txt, c) = match (&self.agent, self.agent_running()) {
-                (Some((_, st)), true) if st.starts_with("recording") => ("• Recording".to_string(), FPS),
-                (_, true) => ("• Collector on".to_string(), GOOD),
-                _ => ("• Collector off".to_string(), BAD),
+                (Some((_, st)), true) if st.starts_with("recording") => ("• Recording".to_string(), CELADON),
+                (_, true) => ("• Collector on".to_string(), GREEN),
+                _ => ("• Collector off".to_string(), RED),
             };
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
@@ -369,9 +423,11 @@ impl eframe::App for App {
         self.poll_scan();
         self.poll_perm();
         self.poll_sys();
+        self.poll_system();
+        self.poll_perf(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         // Live data changes once a second; otherwise repaint rarely (input still repaints instantly).
-        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.perm_rx.is_some();
+        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.covers_rx.is_some() || self.system_rx.is_some() || self.tab == Tab::Performance || self.perm_rx.is_some();
         ctx.request_repaint_after(if busy { Duration::from_secs(1) } else { Duration::from_secs(3) });
 
         egui::Panel::left("nav")
@@ -380,13 +436,14 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 14)))
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 18)))
+            // The Colours test page sits on white so every swatch is seen against a neutral background.
+            .frame(egui::Frame::new().fill(if self.tab == Tab::Colours { egui::Color32::WHITE } else { PANEL }).inner_margin(egui::Margin::symmetric(24, 18)))
             .show(ui, |ui| {
                 if let Some((msg, t)) = &self.toast {
                     if t.elapsed() < Duration::from_secs(5) {
                         let m = msg.clone();
-                        egui::Frame::new().fill(CARD_HI).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-                            ui.label(RichText::new(m).color(ACCENT));
+                        egui::Frame::new().fill(CARD_HI).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+                            ui.label(RichText::new(m).color(CELADON));
                         });
                     }
                 }
@@ -396,6 +453,9 @@ impl eframe::App for App {
                     Tab::Sessions => self.sessions_page(ui),
                     Tab::Library => self.library_page(ui),
                     Tab::Settings => self.settings_page(ui),
+                    Tab::System => self.system_page(ui),
+                    Tab::Performance => self.performance_page(ui),
+                    Tab::Colours => pages::colours::colours_page(ui),
                 });
             });
     }

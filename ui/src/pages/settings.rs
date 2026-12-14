@@ -16,7 +16,7 @@ impl App {
         section_title(ui, "Background collector");
         card(ui, |ui| {
             let running = self.agent_running();
-            ui.label(RichText::new(if running { "Running" } else { "Not running" }).strong().color(if running { GOOD } else { BAD }));
+            ui.label(RichText::new(if running { "Running" } else { "Not running" }).strong().color(if running { GREEN } else { RED }));
             ui.label(muted("Starts at sign-in with normal user rights. While no game runs it checks once every 2 seconds and uses about 7 MB. No ads, no telemetry; data stays on this PC."));
             ui.horizontal(|ui| {
                 if ui.button("Install / restart").clicked() {
@@ -47,6 +47,11 @@ impl App {
                     self.tab = Tab::Library;
                 }
             });
+            changed |= ui.checkbox(&mut self.cfg.download_covers, "Download missing game covers").changed();
+            ui.label(muted(
+                "      For games whose launcher keeps no cover on this PC, the window fetches one once from the Microsoft Store \
+                 catalogue or Steam (only the game's name or Steam id is sent) and keeps it in RigPulse\\art.",
+            ));
             ui.add_space(4.0);
             ui.label(muted("Extra games outside any launcher (exe name). Also a fallback if a game's anti-cheat hides its install folder."));
             changed |= edit_list(ui, "games", &mut self.cfg.games, &mut self.new_game, "e.g. javaw.exe");

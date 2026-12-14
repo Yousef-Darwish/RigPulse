@@ -3,7 +3,7 @@
 use super::heading;
 use crate::theme::*;
 use crate::{fmt_date, widgets, App};
-use eframe::egui::{self, vec2, RichText};
+use eframe::egui::{self, vec2, RichText, Stroke};
 
 impl App {
     pub(crate) fn library_page(&mut self, ui: &mut egui::Ui) {
@@ -47,20 +47,30 @@ impl App {
                     let (count, last) = stats(&g.name);
                     ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(card_w);
-                        card(ui, |ui| {
+                        // Hone-style card: cover edge to edge on top (3:4), details underneath.
+                        egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.0;
                             let w = ui.available_width();
                             let tex = art.get(&g.art).and_then(|t| t.as_ref());
-                            // Portrait tiles like a game library (2:3), a bit shorter so names stay visible.
-                            widgets::art_tile(ui, &g.name, tex, &g.art_kind, w, w * 1.3);
-                            ui.add_space(2.0);
-                            ui.add(egui::Label::new(RichText::new(&g.name).size(16.0).strong()).truncate());
-                            widgets::pill(ui, &g.source.to_uppercase(), CPU);
-                            ui.label(muted(match (count, last) {
-                                (0, _) => "Not played yet".to_string(),
-                                (n, Some(t)) => format!("{n} session{} · {}", if n == 1 { "" } else { "s" }, fmt_date(t)),
-                                (n, None) => format!("{n} sessions"),
-                            }));
-                            changed |= ui.checkbox(&mut g.enabled, "Record this game").changed();
+                            let top = egui::CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 };
+                            widgets::art_tile(ui, &g.name, tex, &g.art_kind, vec2(w, w * 4.0 / 3.0), top);
+                            egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 12, top: 8, bottom: 12 }).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(RichText::new(&g.name).size(17.0).strong()).truncate());
+                                ui.label(muted(match (count, last) {
+                                    (0, _) => "Not played yet".to_string(),
+                                    (n, Some(t)) => format!("{n} session{} · {}", if n == 1 { "" } else { "s" }, fmt_date(t)),
+                                    (n, None) => format!("{n} sessions"),
+                                }));
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    widgets::pill(ui, &g.source.to_uppercase(), CELADON);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        changed |= ui.checkbox(&mut g.enabled, "Record").on_hover_text("Record this game automatically").changed();
+                                    });
+                                });
+                            });
                         });
                     });
                 }

@@ -2,6 +2,9 @@
 name = "rigpulse-common"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "RigPulse shared code: data files, config, game library and analysis"
 
 [dependencies]
 serde.workspace = true

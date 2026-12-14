@@ -1770,9 +1770,11 @@ dependencies = [
  "eframe",
  "egui_plot",
  "image",
+ "nvml-wrapper",
  "rigpulse-common",
  "serde_json",
  "windows 0.101.0",
+ "winreg",
 ]
 
 [[package]]

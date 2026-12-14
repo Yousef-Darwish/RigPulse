@@ -11,6 +11,9 @@ pub enum Icon {
     Sessions,
     Library,
     Settings,
+    Colours,
+    System,
+    Performance,
 }
 
 /// Simple line icons drawn in a square.
@@ -52,6 +55,29 @@ pub fn icon(p: &egui::Painter, r: Rect, which: Icon, c: Color32) {
                 p.line_segment([pos2(c0.x + cs * w * 0.3, c0.y + sn * h * 0.3), pos2(c0.x + cs * w * 0.42, c0.y + sn * h * 0.42)], s);
             }
         }
+        Icon::Performance => {
+            // A gauge: an arc with a needle.
+            let c0 = at(0.5, 0.62);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    pos2(c0.x + a.cos() * w * 0.4, c0.y + a.sin() * h * 0.4)
+                })
+                .collect();
+            p.add(Shape::line(pts, s));
+            p.line_segment([c0, at(0.72, 0.36)], s);
+        }
+        Icon::System => {
+            // A screen on a stand.
+            p.rect_stroke(Rect::from_min_max(at(0.1, 0.15), at(0.9, 0.68)), 2.0, s, egui::StrokeKind::Middle);
+            p.line_segment([at(0.5, 0.68), at(0.5, 0.84)], s);
+            p.line_segment([at(0.3, 0.86), at(0.7, 0.86)], s);
+        }
+        Icon::Colours => {
+            for (fx, fy) in [(0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)] {
+                p.circle_stroke(at(fx, fy), w * 0.16, s);
+            }
+        }
     }
 }
 
@@ -59,12 +85,12 @@ pub fn icon(p: &egui::Painter, r: Rect, which: Icon, c: Color32) {
 pub fn nav_item(ui: &mut Ui, which: Icon, label: &str, selected: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     let p = ui.painter();
-    let bg = if selected { CARD_HI } else if resp.hovered() { CARD } else { Color32::TRANSPARENT };
+    let bg = if selected || resp.hovered() { HOVER } else { Color32::TRANSPARENT };
     p.rect_filled(rect, 10.0, bg);
     if selected {
-        p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.top() + 10.0), vec2(3.0, rect.height() - 20.0)), 2.0, ACCENT);
+        p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.top() + 10.0), vec2(3.0, rect.height() - 20.0)), 2.0, GOLD);
     }
-    let c = if selected { ACCENT } else { MUTED };
+    let c = if selected { GOLD } else { MUTED };
     let ir = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(20.0, 20.0));
     icon(p, ir, which, c);
     p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), if selected { TEXT } else { MUTED });
@@ -83,6 +109,32 @@ pub fn pill(ui: &mut Ui, text: &str, c: Color32) {
         });
 }
 
+/// Severity badge with its word ("PROBLEM", "WARNING"). Only problems are solid red; everything else is a
+/// fine outline, so gold stays a thin accent and the real problems are the loudest thing on screen.
+pub fn severity_badge(ui: &mut Ui, sev: rigpulse_common::report::Severity) {
+    let c = severity_color(sev);
+    let solid = sev == rigpulse_common::report::Severity::Bad;
+    egui::Frame::new()
+        .fill(if solid { c } else { Color32::TRANSPARENT })
+        .stroke(Stroke::new(1.0, c))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(severity_label(sev)).color(if solid { PANEL } else { c }).size(11.5).strong().monospace());
+        });
+}
+
+/// The one main call to action on a screen: gold outline and gold text on indigo, like the brand reference.
+pub fn gold_button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(GOLD).strong())
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0, GOLD))
+            .corner_radius(15)
+            .min_size(vec2(96.0, 30.0)),
+    )
+}
+
 /// Label, horizontal bar and value, as on the Home "Right now" card.
 pub fn usage_bar(ui: &mut Ui, label: &str, v: Option<f64>, c: Color32) {
     ui.horizontal(|ui| {
@@ -90,7 +142,7 @@ pub fn usage_bar(ui: &mut Ui, label: &str, v: Option<f64>, c: Color32) {
         let w = (ui.available_width() - 56.0).max(40.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, 8.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 4.0, CARD_HI);
+        p.rect_filled(rect, 4.0, BORDER);
         if let Some(x) = v {
             let f = (x / 100.0).clamp(0.0, 1.0) as f32;
             p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * f, rect.height())), 4.0, c);
@@ -105,7 +157,7 @@ pub fn ring(ui: &mut Ui, size: f32, v: Option<f64>, max: f64, center: &str, c: C
     let p = ui.painter();
     let ctr = rect.center();
     let r = size * 0.4;
-    p.circle_stroke(ctr, r, Stroke::new(size * 0.07, CARD_HI));
+    p.circle_stroke(ctr, r, Stroke::new(size * 0.07, BORDER));
     if let Some(x) = v {
         let f = (x / max).clamp(0.0, 1.0) as f32;
         let n = (64.0 * f).ceil().max(2.0) as usize;
@@ -117,15 +169,22 @@ pub fn ring(ui: &mut Ui, size: f32, v: Option<f64>, max: f64, center: &str, c: C
             .collect();
         p.add(Shape::line(pts, Stroke::new(size * 0.07, c)));
     }
-    p.text(ctr, Align2::CENTER_CENTER, center, FontId::proportional(size * 0.2), TEXT);
+    p.text(ctr, Align2::CENTER_CENTER, center, FontId::new(size * 0.2, semibold_family()), TEXT);
 }
 
-/// "Label ........ value" row used inside component cards.
+/// "label … value" row. The value is right-aligned and never runs over the label: if the row is too narrow
+/// it is cut with "…" and the full text shows on hover.
 pub fn kv(ui: &mut Ui, k: &str, v: String) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(k).color(MUTED).size(13.0));
+        ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(v).color(TEXT).size(13.0));
+            let full = ui.painter().layout_no_wrap(v.clone(), FontId::proportional(13.0), TEXT).size().x;
+            let fits = full <= ui.available_width();
+            let r = ui.add(egui::Label::new(RichText::new(&v).color(TEXT).size(13.0)).truncate());
+            if !fits {
+                r.on_hover_text(v);
+            }
         });
     });
 }
@@ -142,32 +201,27 @@ pub fn gauge_card(ui: &mut Ui, title: &str, status: &str, v: Option<f64>, center
     });
 }
 
-const MONO: [Color32; 6] = [
-    Color32::from_rgb(236, 72, 153),
-    Color32::from_rgb(34, 211, 238),
-    Color32::from_rgb(168, 85, 247),
-    Color32::from_rgb(59, 130, 246),
-    Color32::from_rgb(245, 158, 11),
-    Color32::from_rgb(34, 197, 94),
-];
+const MONO: [Color32; 3] = [CELADON, CELADON_DEEP, SLATE];
 
 fn tint_for(name: &str) -> Color32 {
     let hash = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     MONO[(hash % MONO.len() as u32) as usize]
 }
 
-/// Game artwork tile: a cover fills the tile (cropped, like a poster); an icon/logo sits centred on a tinted
-/// tile; with no artwork, the game's initials. All artwork comes from files launchers already keep locally.
-pub fn art_tile(ui: &mut Ui, name: &str, tex: Option<&egui::TextureHandle>, kind: &str, w: f32, h: f32) {
-    let Some(t) = tex else { return monogram(ui, name, w, h) };
+/// Game artwork tile: a cover fills the tile (cropped, like a poster); a wide banner is shown whole; an icon/logo
+/// sits centred on a tinted tile; with no artwork, the game's initials. `radius` rounds the tile's corners (a
+/// library card rounds only the top ones). Artwork is what launchers keep locally, or a cover downloaded once.
+pub fn art_tile(ui: &mut Ui, name: &str, tex: Option<&egui::TextureHandle>, kind: &str, size: egui::Vec2, radius: egui::CornerRadius) {
+    let (w, h) = (size.x, size.y);
+    let Some(t) = tex else { return monogram(ui, name, w, h, radius) };
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let [iw, ih] = t.resolution();
     let (iw, ih) = (iw as f32, ih as f32);
     if kind == "icon" {
         let c = tint_for(name);
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, c.gamma_multiply(0.18));
-        p.rect_stroke(rect, 10.0, Stroke::new(1.0, c.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        p.rect_filled(rect, radius, c.gamma_multiply(0.18));
+        p.rect_stroke(rect, radius, Stroke::new(1.0, c.gamma_multiply(0.45)), egui::StrokeKind::Inside);
         let side = (w.min(h) * 0.55).min(iw.max(ih) * 1.5);
         let scale = side / iw.max(ih);
         let r = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
@@ -176,8 +230,8 @@ pub fn art_tile(ui: &mut Ui, name: &str, tex: Option<&egui::TextureHandle>, kind
         // Wide banner (Steam header when no portrait cover exists): whole image across the tile, not cropped.
         let c = tint_for(name);
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, c.gamma_multiply(0.18));
-        p.rect_stroke(rect, 10.0, Stroke::new(1.0, c.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        p.rect_filled(rect, radius, c.gamma_multiply(0.18));
+        p.rect_stroke(rect, radius, Stroke::new(1.0, c.gamma_multiply(0.45)), egui::StrokeKind::Inside);
         let scale = (w / iw).min(h / ih);
         let r = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
         egui::Image::from_texture(t).paint_at(ui, r);
@@ -191,17 +245,17 @@ pub fn art_tile(ui: &mut Ui, name: &str, tex: Option<&egui::TextureHandle>, kind
             let k = (1.0 - ia / ra) / 2.0;
             Rect::from_min_max(pos2(0.0, k), pos2(1.0, 1.0 - k))
         };
-        egui::Image::from_texture(t).uv(uv).corner_radius(10).paint_at(ui, rect);
+        egui::Image::from_texture(t).uv(uv).corner_radius(radius).paint_at(ui, rect);
     }
 }
 
 /// Coloured tile with the game's initials (used when no local artwork exists).
-pub fn monogram(ui: &mut Ui, name: &str, w: f32, h: f32) {
+pub fn monogram(ui: &mut Ui, name: &str, w: f32, h: f32, radius: egui::CornerRadius) {
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let c = tint_for(name);
     let p = ui.painter();
-    p.rect_filled(rect, 10.0, c.gamma_multiply(0.22));
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0, c.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    p.rect_filled(rect, radius, c.gamma_multiply(0.22));
+    p.rect_stroke(rect, radius, Stroke::new(1.0, c.gamma_multiply(0.5)), egui::StrokeKind::Inside);
     const SMALL: [&str; 6] = ["of", "the", "and", "a", "an", "to"];
     let initials: String = name
         .split(|ch: char| !ch.is_alphanumeric())

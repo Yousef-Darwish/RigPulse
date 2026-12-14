@@ -1,17 +1,23 @@
 //! One file per page. Each adds `impl App` methods; child modules can use App's private fields.
 
+pub mod colours;
 mod home;
 mod library;
+mod performance;
 mod live;
 mod sessions;
 mod settings;
+mod system;
 
 use crate::theme::*;
 use eframe::egui::{self, RichText};
 
 /// Page heading with an optional muted subtitle.
 pub(crate) fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
-    ui.label(RichText::new(title).size(28.0).strong().color(TEXT));
+    // Celadon headline with a short gold rule under it (the brand reference's "touch of gold").
+    ui.label(RichText::new(title).size(28.0).family(semibold_family()).color(CELADON));
+    let (rule, _) = ui.allocate_exact_size(egui::vec2(40.0, 2.0), egui::Sense::hover());
+    ui.painter().rect_filled(rule, 1.0, GOLD);
     if !sub.is_empty() {
         ui.label(muted(sub));
     }

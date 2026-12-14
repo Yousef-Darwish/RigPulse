@@ -21,6 +21,9 @@ pub struct Game {
     /// "cover" (portrait image, fill the card), "wide" (banner, shown whole) or "icon" (small image, centred on a tinted card).
     #[serde(default)]
     pub art_kind: String,
+    /// Steam app id (Steam games only), so a missing cover can be fetched from Steam's image server.
+    #[serde(default)]
+    pub steam_appid: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -110,7 +113,37 @@ pub fn scan() -> Vec<Game> {
     uninstall_publishers(&mut v);
     xbox(&mut v);
     v.retain(|g| !g.path.is_empty() && Path::new(&g.path).is_dir());
+    apply_cached_covers(&mut v, &art_dir());
     v
+}
+
+/// `<data>\art`: covers the window downloaded for games whose launcher keeps none on disk.
+pub fn art_dir() -> PathBuf {
+    crate::data_dir().join("art")
+}
+
+/// File name (without extension) of a game's downloaded cover, e.g. "riot-valorant".
+pub fn cover_key(g: &Game) -> String {
+    let mut key = String::new();
+    for c in format!("{}-{}", g.source, g.name).to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            key.push(c);
+        } else if !key.ends_with('-') {
+            key.push('-');
+        }
+    }
+    key.trim_matches('-').to_string()
+}
+
+/// Uses a downloaded cover for every game that has no portrait cover from its launcher.
+pub fn apply_cached_covers(games: &mut [Game], dir: &Path) {
+    for g in games.iter_mut().filter(|g| g.art_kind != "cover") {
+        let file = dir.join(format!("{}.jpg", cover_key(g)));
+        if file.is_file() {
+            g.art = file.to_string_lossy().to_string();
+            g.art_kind = "cover".into();
+        }
+    }
 }
 
 fn game(name: &str, source: &str, path: &str) -> Game {
@@ -121,6 +154,7 @@ fn game(name: &str, source: &str, path: &str) -> Game {
         enabled: true,
         art: String::new(),
         art_kind: String::new(),
+        steam_appid: String::new(),
     }
 }
 
@@ -208,7 +242,9 @@ fn steam(v: &mut Vec<Game>) {
                 if !SKIP.iter().any(|s| name.starts_with(s)) {
                     let art = steam_art(&appid);
                     let kind = if art.as_ref().map_or(false, |p| p.to_string_lossy().contains("header")) { "wide" } else { "cover" };
-                    v.push(with_art(game(&name, "Steam", &apps.join("common").join(dir).to_string_lossy()), art, kind));
+                    let mut g = with_art(game(&name, "Steam", &apps.join("common").join(dir).to_string_lossy()), art, kind);
+                    g.steam_appid = appid.clone();
+                    v.push(g);
                 }
             }
         }
@@ -350,5 +386,35 @@ mod tests {
         for exe in ["CrashBandicootNSaneTrilogy.exe", "VALORANT-Win64-Shipping.exe", "Cyberpunk2077.exe", "REPO.exe", "deadlock.exe"] {
             assert!(!is_helper(exe), "{exe} is a game");
         }
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    fn g(source: &str, name: &str, kind: &str) -> Game {
+        Game { art_kind: kind.into(), art: if kind.is_empty() { String::new() } else { format!("C:\\launcher\\{name}.ico") }, ..game(name, source, "C:\\Games\\x") }
+    }
+
+    #[test]
+    fn cover_keys_are_safe_file_names() {
+        assert_eq!(cover_key(&g("Riot", "VALORANT", "")), "riot-valorant");
+        assert_eq!(cover_key(&g("Steam", "Overcooked! All You Can Eat", "")), "steam-overcooked-all-you-can-eat");
+        assert_eq!(cover_key(&g("Steam", "R.E.P.O.", "")), "steam-r-e-p-o");
+    }
+
+    #[test]
+    fn downloaded_covers_replace_icons_but_not_launcher_covers() {
+        let dir = std::env::temp_dir().join(format!("rigpulse-art-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("riot-valorant.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("steam-deadlock.jpg"), b"x").unwrap();
+        let mut games = vec![g("Riot", "VALORANT", "icon"), g("Steam", "Deadlock", "cover"), g("Xbox", "Minecraft Launcher", "icon")];
+        apply_cached_covers(&mut games, &dir);
+        assert_eq!((games[0].art_kind.as_str(), games[0].art.ends_with("riot-valorant.jpg")), ("cover", true));
+        assert!(games[1].art.ends_with("Deadlock.ico"), "a launcher cover is kept");
+        assert_eq!(games[2].art_kind, "icon", "no download yet: icon stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

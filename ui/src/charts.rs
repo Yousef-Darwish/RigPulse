@@ -1,15 +1,52 @@
 //! Stacked charts that share one time axis, so cause and effect line up vertically.
-//! Grey bands mark time the game wasn't in front (alt-tab); red lines mark stutters.
+//! Each line is coloured green, orange or red by the same limits as the numbers, changing colour exactly where
+//! it crosses a limit. Grey bands mark time the game wasn't in front (alt-tab); thin red bars mark stutters.
 
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText, Ui};
-use egui_plot::{HLine, Legend, Line, Plot, PlotPoints, Span, VLine};
+use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoints, Span, VLine};
 use rigpulse_common::db::Sample;
 
 pub struct Series {
     pub name: &'static str,
-    pub color: Color32,
+    /// Colour for a value: a rating from `theme` (green / orange / red), or plain celadon when unrated.
+    pub rate: fn(Option<f64>) -> Color32,
     pub get: fn(&Sample) -> Option<f64>,
+}
+
+/// For measures with no good/bad limit (CPU clock and power; GPU load, which is normal near 100% in games).
+fn unrated(v: Option<f64>) -> Color32 {
+    if v.is_some() { CELADON } else { MUTED }
+}
+
+/// Splits a line into runs of one rating colour, cutting exactly where it crosses a limit (found by halving
+/// the step between two points), so the colour changes at the right height on the chart.
+fn colour_runs(pts: &[[f64; 2]], rate: fn(Option<f64>) -> Color32) -> Vec<(Color32, Vec<[f64; 2]>)> {
+    let col = |y: f64| rate(Some(y));
+    let mut runs = Vec::new();
+    let Some(&first) = pts.first() else { return runs };
+    let mut c = col(first[1]);
+    let mut cur = vec![first];
+    for w in pts.windows(2) {
+        let (mut a, b) = (w[0], w[1]);
+        // A step can cross two limits (green straight to red), so keep cutting until b's colour is reached.
+        while col(b[1]) != c {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..24 {
+                let m = (lo + hi) / 2.0;
+                if col(a[1] + (b[1] - a[1]) * m) == c { lo = m } else { hi = m }
+            }
+            let cut = [a[0] + (b[0] - a[0]) * hi, a[1] + (b[1] - a[1]) * hi];
+            cur.push(cut);
+            runs.push((c, std::mem::take(&mut cur)));
+            c = col(cut[1]);
+            cur.push(cut);
+            a = cut;
+        }
+        cur.push(b);
+    }
+    runs.push((c, cur));
+    runs
 }
 
 /// Averages samples into at most `max` buckets so long sessions stay cheap to draw, and splits the line
@@ -101,18 +138,28 @@ fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series
     let bg = bg.to_vec();
     plot.show(ui, move |p| {
         for (a, b) in bg {
-            p.span(Span::new("alt-tab", a..=b).fill(Color32::from_rgba_unmultiplied(148, 163, 184, 18)).border_width(0.0));
+            p.span(Span::new("alt-tab", a..=b).fill(MUTED.gamma_multiply(0.07)).border_width(0.0));
         }
         for x in markers {
-            p.vline(VLine::new("stutter", x).color(Color32::from_rgba_unmultiplied(239, 68, 68, 90)).width(1.0));
+            p.vline(VLine::new("stutter", x).color(RED.gamma_multiply(0.35)).width(1.0));
         }
         if let Some((y, c)) = threshold {
             p.hline(HLine::new("", y).color(c).width(1.0));
         }
-        for (segments, s) in lines {
-            // Same name for every segment keeps one legend entry per series.
+        // The first line is drawn bright and on top; later lines are fainter and thinner, so lines that share
+        // a colour stay tellable apart. Same name for every run keeps one legend entry per line.
+        let multi = lines.len() > 1;
+        for (i, (segments, s)) in lines.into_iter().enumerate().rev() {
+            let name = if multi && i > 0 { format!("{} (faint)", s.name) } else { s.name.to_string() };
+            let (alpha, width, style) = match i {
+                0 => (1.0, 1.8, LineStyle::Solid),
+                1 => (0.55, 1.3, LineStyle::Solid),
+                _ => (0.55, 1.3, LineStyle::dotted_dense()),
+            };
             for pts in segments.into_iter().filter(|v| !v.is_empty()) {
-                p.line(Line::new(s.name, PlotPoints::from(pts)).color(s.color).width(1.6));
+                for (c, run) in colour_runs(&pts, s.rate) {
+                    p.line(Line::new(name.clone(), PlotPoints::from(run)).color(c.gamma_multiply(alpha)).width(width).style(style));
+                }
             }
         }
     });
@@ -120,12 +167,12 @@ fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series
 
 pub const CHARTS: [&str; 5] = ["FPS", "CPU", "CPU power", "GPU", "Network"];
 
-/// Chart on/off toggles shown above a stack (Hone-style checkboxes).
+/// Chart on/off toggles shown above a stack (Hone-style checkboxes). Labels stay in the text colour so they
+/// read on any background; each chart's legend carries the line colours.
 pub fn toggles(ui: &mut Ui, show: &mut [bool; 5]) {
     ui.horizontal_wrapped(|ui| {
-        let colors = [FPS, ACCENT, CPU, GPU, NET];
         for i in 0..5 {
-            ui.checkbox(&mut show[i], RichText::new(CHARTS[i]).color(colors[i]).size(13.0));
+            ui.checkbox(&mut show[i], RichText::new(CHARTS[i]).size(13.0));
         }
     });
 }
@@ -135,33 +182,53 @@ pub fn stack(ui: &mut Ui, key: &str, samples: &[Sample], t0: i64, show: &[bool; 
     let bg = background_ranges(samples, t0);
     if show[0] {
         chart(ui, &format!("{key}-fps"), "Frame rate (grey = game not in front)", samples, t0, &[
-            Series { name: "FPS", color: FPS, get: |s| s.fps },
-            Series { name: "1% low (60 s)", color: Color32::from_rgb(249, 168, 212), get: |s| s.low1 },
+            Series { name: "FPS", rate: fps_color, get: |s| s.fps },
+            Series { name: "1% low (60 s)", rate: low_color, get: |s| s.low1 },
         ], &bg, &ChartOpts { y_max: Some(60.0), ..*o });
     }
     if show[1] {
         chart(ui, &format!("{key}-cpu"), "CPU load: the busiest game thread is what limits FPS", samples, t0, &[
-            Series { name: "Busiest game thread", color: ACCENT, get: |s| s.game_thread },
-            Series { name: "Busiest core", color: CPU, get: |s| s.core_max },
-            Series { name: "CPU total", color: RAM, get: |s| s.cpu },
+            Series { name: "Busiest game thread", rate: load_color, get: |s| s.game_thread },
+            Series { name: "Busiest core", rate: load_color, get: |s| s.core_max },
+            Series { name: "CPU total", rate: load_color, get: |s| s.cpu },
         ], &bg, &ChartOpts { y_max: Some(100.0), ..*o });
     }
     if show[2] {
         chart(ui, &format!("{key}-pwr"), "CPU speed (GHz) and power (W ÷ 10)", samples, t0, &[
-            Series { name: "Clock GHz", color: CPU, get: |s| s.cpu_mhz.map(|m| m / 1000.0) },
-            Series { name: "Power W÷10", color: ACCENT, get: |s| s.cpu_w.map(|w| w / 10.0) },
+            Series { name: "Clock GHz", rate: unrated, get: |s| s.cpu_mhz.map(|m| m / 1000.0) },
+            Series { name: "Power W÷10", rate: unrated, get: |s| s.cpu_w.map(|w| w / 10.0) },
         ], &bg, o);
     }
     if show[3] {
         chart(ui, &format!("{key}-gpu"), "GPU", samples, t0, &[
-            Series { name: "GPU %", color: GPU, get: |s| s.gpu },
-            Series { name: "GPU °C", color: Color32::from_rgb(216, 180, 254), get: |s| s.gpu_temp },
+            Series { name: "GPU %", rate: gpu_color, get: |s| s.gpu },
+            Series { name: "GPU °C", rate: gpu_temp_color, get: |s| s.gpu_temp },
         ], &bg, &ChartOpts { y_max: Some(100.0), ..*o });
     }
     if show[4] {
         chart(ui, &format!("{key}-net"), "Ping (ms): router = local network, internet = 1.1.1.1", samples, t0, &[
-            Series { name: "Router", color: NET, get: |s| s.ping_gw },
-            Series { name: "Internet", color: RAM, get: |s| s.ping_net },
+            Series { name: "Router", rate: router_ping_color, get: |s| s.ping_gw },
+            Series { name: "Internet", rate: net_ping_color, get: |s| s.ping_net },
         ], &bg, &ChartOpts { y_max: Some(30.0), ..*o });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_changes_colour_exactly_at_each_limit() {
+        // CPU load rising from 40% to 95% in one step: green up to 60, orange up to 90, red above.
+        let runs = colour_runs(&[[0.0, 40.0], [10.0, 95.0]], load_color);
+        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), vec![GREEN, ORANGE, RED]);
+        let (cut1, cut2) = (*runs[0].1.last().unwrap(), *runs[1].1.last().unwrap());
+        assert!((cut1[1] - 60.0).abs() < 0.01, "first cut at {cut1:?}");
+        assert!((cut2[1] - 90.0).abs() < 0.01, "second cut at {cut2:?}");
+        // Runs join with no gap: each starts where the previous one ended.
+        assert_eq!(runs[1].1[0], cut1);
+        assert_eq!(runs[2].1[0], cut2);
+        // A line that never crosses a limit stays one run.
+        assert_eq!(colour_runs(&[[0.0, 10.0], [1.0, 20.0], [2.0, 15.0]], load_color).len(), 1);
     }
 }

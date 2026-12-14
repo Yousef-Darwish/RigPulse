@@ -100,11 +100,11 @@ impl App {
                     ui.label(RichText::new("Recommended actions").size(17.0).strong());
                     ui.add_space(4.0);
                     if recs.is_empty() {
-                        ui.label(RichText::new("All good").strong().color(GOOD));
+                        ui.label(RichText::new("All good").strong().color(GREEN));
                         ui.label(muted("Nothing needs attention. Play a game and RigPulse records it automatically."));
                     }
                     for r in recs {
-                        egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                        egui::Frame::new().fill(CARD_HI).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("•").size(20.0).color(severity_color(r.severity)));
@@ -114,7 +114,10 @@ impl App {
                                     ui.label(muted(&r.detail));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.add(egui::Button::new(r.button).min_size(egui::vec2(96.0, 30.0))).clicked() {
+                                    // Setting up the collector is the one main action, so it gets the gold button.
+                                    let primary = matches!(r.action, Action::Install);
+                                    let clicked = if primary { widgets::gold_button(ui, r.button) } else { ui.add(egui::Button::new(r.button).min_size(egui::vec2(96.0, 30.0))) }.clicked();
+                                    if clicked {
                                         chosen = Some(r.action);
                                     }
                                 });
@@ -142,13 +145,13 @@ impl App {
                             ui.add_space(4.0);
                             ui.columns(3, |c| {
                                 let sm = sm.clone().unwrap_or_default();
-                                mini(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), FPS);
-                                mini(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), FPS);
-                                mini(&mut c[2], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), GPU);
+                                mini(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg));
+                                mini(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1));
+                                mini(&mut c[2], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg));
                             });
                             if let Some(sm) = sm {
-                                let worst = sm.findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Good);
-                                widgets::pill(ui, &sm.limiter.to_uppercase(), severity_color(worst));
+                                // The limiter is a verdict, not a problem: neutral tag. Problems are listed on the left.
+                                widgets::pill(ui, &sm.limiter.to_uppercase(), SLATE);
                             }
                         }
                         None => {
@@ -159,9 +162,9 @@ impl App {
                 card(ui, |ui| {
                     ui.label(RichText::new(if recording { "Right now (recording)" } else { "Right now" }).size(17.0).strong());
                     ui.add_space(4.0);
-                    widgets::usage_bar(ui, "CPU", now.cpu, GOOD);
-                    widgets::usage_bar(ui, "RAM", now.ram, RAM);
-                    widgets::usage_bar(ui, "GPU", now.gpu, GPU);
+                    widgets::usage_bar(ui, "CPU", now.cpu, load_color(now.cpu));
+                    widgets::usage_bar(ui, "RAM", now.ram, ram_color(now.ram));
+                    widgets::usage_bar(ui, "GPU", now.gpu, gpu_color(now.gpu));
                     if let (Some(u), Some(t)) = (now.ram_used_gb, now.ram_total_gb) {
                         ui.label(muted(format!("{u:.1} of {t:.0} GB memory in use")));
                     }
@@ -204,5 +207,5 @@ impl App {
 
 fn mini(ui: &mut egui::Ui, label: &str, value: String, c: egui::Color32) {
     ui.label(muted(label));
-    ui.label(RichText::new(value).size(22.0).strong().color(c));
+    ui.label(RichText::new(value).size(22.0).family(semibold_family()).color(c));
 }
