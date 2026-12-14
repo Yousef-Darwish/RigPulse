@@ -46,37 +46,15 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 
 ## How it works
 
-```mermaid
-flowchart LR
-    subgraph pc["Your PC"]
-        game(["Game"])
-        agent["rigpulse-agent.exe<br/>collector, below-normal priority"]
-        data[("%USERPROFILE%\RigPulse<br/>sessions, settings, library")]
-        ui["rigpulse.exe<br/>window"]
-    end
-    game -- "ETW present events" --> agent
-    agent -- "writes CSV and JSON" --> data
-    data -- "reads" --> ui
-    ui -- "saves settings" --> data
-    agent -. "ping" .-> net["Router and 1.1.1.1"]
-    ui -. "missing covers only" .-> covers["Microsoft Store catalogue<br/>Steam image server"]
-```
+<p align="center">
+  <img src="docs/diagrams/how-it-works.svg" alt="How RigPulse works: the game sends ETW present events to the collector, which writes CSV and JSON to the RigPulse folder; the window reads it and saves settings; the collector pings the router and 1.1.1.1; the window fetches missing covers from the Microsoft Store catalogue and Steam" width="70%">
+</p>
 
 The two programs never talk directly: the collector writes files and the window reads them, so old sessions stay viewable when the collector is off.
 
-```mermaid
-sequenceDiagram
-    participant G as Game
-    participant A as Collector
-    participant F as Session folder
-    A->>A: Check for a game every 2 s
-    G->>A: Opens a window (exe inside a launcher's install folder)
-    A->>F: meta.json, then one row per second in samples.csv
-    A->>A: Close apps from your list (optional)
-    G-->>A: Exits
-    A->>F: summary.json (verdict, findings, stutters, alerts)
-    A->>A: Reopen closed apps, delete old sessions
-```
+<p align="center">
+  <img src="docs/diagrams/play-sequence.svg" alt="What happens when you play: the collector checks for a game every 2 s; the game opens a window; the collector writes meta.json and a row per second to samples.csv and closes apps from your list; the game exits; the collector writes summary.json, reopens closed apps and deletes old sessions" width="70%">
+</p>
 
 | Measurement | Windows source |
 | --- | --- |
@@ -178,12 +156,16 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 
 ## Project structure
 
+<p align="center">
+  <img src="docs/diagrams/repo-structure.svg" alt="Repository structure: agent, ui, docs and .github folders; ui contains the pages and the Inter fonts; agent and ui both use common" width="100%">
+</p>
+
 | Folder | Purpose |
 | --- | --- |
 | [`common/`](common) | Shared by both programs: data files, settings, game library scan, analysis |
 | [`agent/`](agent) | The collector: game detection, sensors, frame times, ping, app closing, install |
 | [`ui/`](ui) | The window: pages, theme, widgets, charts, live monitor, hardware detection |
-| [`docs/`](docs) | Install and data format guides |
+| [`docs/`](docs) | Install and data format guides, and the README diagrams ([`docs/diagrams/`](docs/diagrams), Mermaid sources in `src/`) |
 
 <details>
 <summary>Files</summary>
@@ -225,7 +207,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 │   └── src/                frames, install, main, ping, procs, sensors
 ├── common/
 │   └── src/                config, db, hist, lib, library, report, sysmon
-├── docs/                   DATA_FORMAT.md, INSTALL.md
+├── docs/                   DATA_FORMAT.md, INSTALL.md, diagrams/
 ├── ui/
 │   ├── assets/fonts/       Inter-Regular.otf, Inter-SemiBold.otf, OFL.txt
 │   └── src/

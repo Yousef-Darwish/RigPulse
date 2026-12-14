@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 478.32399999999996 490" width="478.32399999999996" height="490" style="--bg:#0B1325;--fg:#E6F0EB;--line:#9EAFBD;--accent:#A9CDBE;--muted:#9EAFBD;--surface:#182231;--border:#273441;background:var(--bg)">
+<style>
+  text { font-family: 'Segoe UI, Inter, sans-serif', system-ui, sans-serif; }
+  svg {
+    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+    --_text:          var(--fg);
+    --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));
+    --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));
+    --_text-faint:    color-mix(in srgb, var(--fg) 25%, var(--bg));
+    --_line:          var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));
+    --_arrow:         var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));
+    --_node-fill:     var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));
+    --_node-stroke:   var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));
+    --_group-fill:    var(--bg);
+    --_group-hdr:     color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --_inner-stroke:  color-mix(in srgb, var(--fg) 12%, var(--bg));
+    --_key-badge:     color-mix(in srgb, var(--fg) 10%, var(--bg));
+  }
+</style>
+<defs>
+  <marker id="seq-arrow" markerWidth="8" markerHeight="5" refX="8" refY="2.5" orient="auto-start-reverse">
+    <polygon points="0 0, 8 2.5, 0 5" fill="var(--_arrow)" />
+  </marker>
+  <marker id="seq-arrow-open" markerWidth="8" markerHeight="5" refX="8" refY="2.5" orient="auto-start-reverse">
+    <polyline points="0 0, 8 2.5, 0 5" fill="none" stroke="var(--_arrow)" stroke-width="1" />
+  </marker>
+</defs>
+<line class="lifeline" data-actor="G" x1="70" y1="70" x2="70" y2="460" stroke="var(--_line)" stroke-width="0.75" stroke-dasharray="6 4" />
+<line class="lifeline" data-actor="A" x1="210" y1="70" x2="210" y2="460" stroke="var(--_line)" stroke-width="0.75" stroke-dasharray="6 4" />
+<line class="lifeline" data-actor="F" x1="353.2335" y1="70" x2="353.2335" y2="460" stroke="var(--_line)" stroke-width="0.75" stroke-dasharray="6 4" />
+<g class="message" data-from="A" data-to="A" data-label="Check for a game every 2 s" data-line-style="solid" data-arrow-head="filled" data-self="true">
+  <polyline points="210,90 240,90 240,110 210,110" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="248" y="100" font-size="11" text-anchor="start" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">Check for a game every 2 s</text>
+</g>
+<g class="message" data-from="G" data-to="A" data-label="Opens a window (exe inside a launcher's install folder)" data-line-style="solid" data-arrow-head="filled" data-self="false">
+  <line x1="70" y1="160" x2="210" y2="160" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="140" y="150" font-size="11" text-anchor="middle" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">Opens a window (exe inside a launcher&#39;s install folder)</text>
+</g>
+<g class="message" data-from="A" data-to="F" data-label="meta.json, then one row per second in samples.csv" data-line-style="solid" data-arrow-head="filled" data-self="false">
+  <line x1="210" y1="200" x2="353.2335" y2="200" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="281.61675" y="190" font-size="11" text-anchor="middle" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">meta.json, then one row per second in samples.csv</text>
+</g>
+<g class="message" data-from="A" data-to="A" data-label="Close apps from your list (optional)" data-line-style="solid" data-arrow-head="filled" data-self="true">
+  <polyline points="210,240 240,240 240,260 210,260" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="248" y="250" font-size="11" text-anchor="start" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">Close apps from your list (optional)</text>
+</g>
+<g class="message" data-from="G" data-to="A" data-label="Exits" data-line-style="dashed" data-arrow-head="filled" data-self="false">
+  <line x1="70" y1="310" x2="210" y2="310" stroke="var(--_line)" stroke-width="1" stroke-dasharray="6 4" marker-end="url(#seq-arrow)" />
+  <text x="140" y="300" font-size="11" text-anchor="middle" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">Exits</text>
+</g>
+<g class="message" data-from="A" data-to="F" data-label="summary.json (verdict, findings, stutters, alerts)" data-line-style="solid" data-arrow-head="filled" data-self="false">
+  <line x1="210" y1="350" x2="353.2335" y2="350" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="281.61675" y="340" font-size="11" text-anchor="middle" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">summary.json (verdict, findings, stutters, alerts)</text>
+</g>
+<g class="message" data-from="A" data-to="A" data-label="Reopen closed apps, delete old sessions" data-line-style="solid" data-arrow-head="filled" data-self="true">
+  <polyline points="210,390 240,390 240,410 210,410" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#seq-arrow)" />
+  <text x="248" y="400" font-size="11" text-anchor="start" font-weight="400" fill="var(--_text-muted)" dy="3.8499999999999996">Reopen closed apps, delete old sessions</text>
+</g>
+<g class="actor" data-id="G" data-label="Game" data-type="participant">
+  <rect x="30" y="30" width="80" height="40" rx="4" ry="4" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="70" y="50" font-size="13" text-anchor="middle" font-weight="500" fill="var(--_text)" dy="4.55">Game</text>
+</g>
+<g class="actor" data-id="A" data-label="Collector" data-type="participant">
+  <rect x="166.349" y="30" width="87.30199999999999" height="40" rx="4" ry="4" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="210" y="50" font-size="13" text-anchor="middle" font-weight="500" fill="var(--_text)" dy="4.55">Collector</text>
+</g>
+<g class="actor" data-id="F" data-label="Session folder" data-type="participant">
+  <rect x="293.651" y="30" width="119.165" height="40" rx="4" ry="4" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="353.2335" y="50" font-size="13" text-anchor="middle" font-weight="500" fill="var(--_text)" dy="4.55">Session folder</text>
+</g>
+</svg>

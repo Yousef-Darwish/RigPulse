@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant G as Game
+    participant A as Collector
+    participant F as Session folder
+    A->>A: Check for a game every 2 s
+    G->>A: Opens a window (exe inside a launcher's install folder)
+    A->>F: meta.json, then one row per second in samples.csv
+    A->>A: Close apps from your list (optional)
+    G-->>A: Exits
+    A->>F: summary.json (verdict, findings, stutters, alerts)
+    A->>A: Reopen closed apps, delete old sessions

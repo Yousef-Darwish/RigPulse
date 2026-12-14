@@ -1,0 +1,13 @@
+flowchart TB
+    subgraph pc["Your PC"]
+        game(["Game"])
+        agent["rigpulse-agent.exe<br/>collector, below-normal priority"]
+        data[("%USERPROFILE%\RigPulse<br/>sessions, settings, library")]
+        ui["rigpulse.exe<br/>window"]
+    end
+    game -- "ETW present events" --> agent
+    agent -- "writes CSV and JSON" --> data
+    data -- "reads" --> ui
+    ui -- "saves settings" --> data
+    agent -. "ping" .-> net["Router and 1.1.1.1"]
+    ui -. "missing covers only" .-> covers["Microsoft Store catalogue<br/>Steam image server"]

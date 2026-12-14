@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 553.9015416666666 659.2" width="553.9015416666666" height="659.2" style="--bg:#0B1325;--fg:#E6F0EB;--line:#9EAFBD;--accent:#A9CDBE;--muted:#9EAFBD;--surface:#182231;--border:#273441;background:var(--bg)">
+<style>
+  text { font-family: 'Segoe UI, Inter, sans-serif', system-ui, sans-serif; }
+  svg {
+    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+    --_text:          var(--fg);
+    --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));
+    --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));
+    --_text-faint:    color-mix(in srgb, var(--fg) 25%, var(--bg));
+    --_line:          var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));
+    --_arrow:         var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));
+    --_node-fill:     var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));
+    --_node-stroke:   var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));
+    --_group-fill:    var(--bg);
+    --_group-hdr:     color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --_inner-stroke:  color-mix(in srgb, var(--fg) 12%, var(--bg));
+    --_key-badge:     color-mix(in srgb, var(--fg) 10%, var(--bg));
+  }
+</style>
+<defs>
+  <marker id="arrowhead" markerWidth="8" markerHeight="5" refX="7" refY="2.5" orient="auto">
+    <polygon points="0 0, 8 2.5, 0 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+  <marker id="arrowhead-start" markerWidth="8" markerHeight="5" refX="1" refY="2.5" orient="auto-start-reverse">
+    <polygon points="8 0, 0 2.5, 8 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+</defs>
+<g class="subgraph" data-id="pc" data-label="Your PC">
+  <rect x="116.72033333333334" y="40" width="397.1812083333333" height="419.1" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="116.72033333333334" y="40" width="397.1812083333333" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="128.72033333333334" y="54" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">Your PC</text>
+</g>
+<polyline class="edge" data-from="agent" data-to="net" data-style="dotted" data-arrow-start="false" data-arrow-end="true" data-label="ping" points="423.8972083333333,275 423.89720833333337,565.4000000000001" fill="none" stroke="var(--_line)" stroke-width="1" stroke-dasharray="4 4" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="ui" data-to="covers" data-style="dotted" data-arrow-start="false" data-arrow-end="true" data-label="missing covers only" points="161.73283333333336,275 161.73283333333336,287 136.18650000000002,287 136.18650000000002,565.4000000000001" fill="none" stroke="var(--_line)" stroke-width="1" stroke-dasharray="4 4" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="game" data-to="agent" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="ETW present events" points="386.89504166666666,120.9 386.89504166666666,221.2" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="agent" data-to="data" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="writes CSV and JSON" points="349.892875,275 349.892875,347.3 316.74775,347.3 316.74775,375.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="data" data-to="ui" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="reads" points="264.57899999999995,375.3 264.57899999999995,347.3 263.23087499999997,347.3 263.23087499999997,287 219.75783333333334,287 219.75783333333334,275" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="ui" data-to="data" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="saves settings" points="190.74533333333335,275 190.74533333333335,287 192.770875,287 192.770875,347.3 212.41025000000002,347.3 212.41025000000002,375.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<g class="edge-label" data-from="agent" data-to="net" data-label="ping">
+  <rect x="404.89720833333337" y="500.1" width="37.846000000000004" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="423.82020833333337" y="515.25" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">ping</text>
+</g>
+<g class="edge-label" data-from="ui" data-to="covers" data-label="missing covers only">
+  <rect x="80.18650000000004" y="500.1" width="111.50200000000004" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="135.93750000000006" y="515.25" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">missing covers only</text>
+</g>
+<g class="edge-label" data-from="game" data-to="agent" data-label="ETW present events">
+  <rect x="329.8950416666666" y="155.9" width="113.28400000000002" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="386.5370416666666" y="171.05" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">ETW present events</text>
+</g>
+<g class="edge-label" data-from="agent" data-to="data" data-label="writes CSV and JSON">
+  <rect x="289.892875" y="310" width="119.22399999999999" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="349.50487499999997" y="325.15" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">writes CSV and JSON</text>
+</g>
+<g class="edge-label" data-from="data" data-to="ui" data-label="reads">
+  <rect x="239.730875" y="310" width="46.162" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="262.811875" y="325.15" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">reads</text>
+</g>
+<g class="edge-label" data-from="ui" data-to="data" data-label="saves settings">
+  <rect x="149.770875" y="310" width="85.96000000000001" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="192.750875" y="325.15" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">saves settings</text>
+</g>
+<g class="node" data-id="net" data-label="Router and 1.1.1.1" data-shape="rectangle">
+  <rect x="359.2032083333333" y="565.4000000000001" width="129.38800000000003" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="423.8972083333333" y="583.8500000000001" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">Router and 1.1.1.1</text>
+</g>
+<g class="node" data-id="covers" data-label="Microsoft Store catalogue
+Steam image server" data-shape="rectangle">
+  <rect x="40" y="565.4000000000001" width="192.373" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="136.1865" y="592.3000000000001" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="136.1865" dy="-3.9000000000000012">Microsoft Store catalogue</tspan><tspan x="136.1865" dy="16.900000000000002">Steam image server</tspan></text>
+</g>
+<g class="node" data-id="game" data-label="Game" data-shape="stadium">
+  <rect x="349.6180416666666" y="84" width="74.554" height="36.900000000000006" rx="18.450000000000003" ry="18.450000000000003" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="386.8950416666666" y="102.45" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">Game</text>
+</g>
+<g class="node" data-id="agent" data-label="rigpulse-agent.exe
+collector, below-normal priority" data-shape="rectangle">
+  <rect x="275.8885416666667" y="221.2" width="222.01299999999995" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="386.89504166666666" y="248.1" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="386.89504166666666" dy="-3.9000000000000012">rigpulse-agent.exe</tspan><tspan x="386.89504166666666" dy="16.900000000000002">collector, below-normal priority</tspan></text>
+</g>
+<g class="node" data-id="data" data-label="%USERPROFILE%\RigPulse
+sessions, settings, library" data-shape="cylinder">
+  <rect x="160.24150000000003" y="382.3" width="208.6749999999999" height="53.80000000000001" fill="var(--_node-fill)" stroke="none" />
+  <line x1="160.24150000000003" y1="382.3" x2="160.24150000000003" y2="436.1" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <line x1="368.9164999999999" y1="382.3" x2="368.9164999999999" y2="436.1" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <ellipse cx="264.57899999999995" cy="436.1" rx="104.33749999999995" ry="7" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <ellipse cx="264.57899999999995" cy="382.3" rx="104.33749999999995" ry="7" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="264.57899999999995" y="409.20000000000005" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="264.57899999999995" dy="-3.9000000000000012">%USERPROFILE%\RigPulse</tspan><tspan x="264.57899999999995" dy="16.900000000000002">sessions, settings, library</tspan></text>
+</g>
+<g class="node" data-id="ui" data-label="rigpulse.exe
+window" data-shape="rectangle">
+  <rect x="132.72033333333334" y="221.2" width="116.05" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="190.74533333333335" y="248.1" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="190.74533333333335" dy="-3.9000000000000012">rigpulse.exe</tspan><tspan x="190.74533333333335" dy="16.900000000000002">window</tspan></text>
+</g>
+</svg>
