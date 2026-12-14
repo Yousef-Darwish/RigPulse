@@ -16,3 +16,6 @@ dist/*.zip
 
 # Local code map (Graphify); regenerated on each machine
 graphify-out/
+
+# Local Graphify merge setting
+.gitattributes
