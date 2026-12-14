@@ -33,11 +33,11 @@ impl App {
         ui.add_space(6.0);
 
         let q = self.search.to_lowercase();
-        let list: Vec<(db::Session, Option<report::Summary>)> = self
+        let list: Vec<(&db::Session, Option<&report::Summary>)> = self
             .sessions
             .iter()
             .filter(|s| self.filter_game.is_empty() || s.game == self.filter_game)
-            .map(|s| (s.clone(), Self::summary_of(s)))
+            .map(|s| (s, self.summaries.get(&s.id)))
             .filter(|(s, sm)| {
                 q.is_empty()
                     || s.game.to_lowercase().contains(&q)
@@ -93,9 +93,10 @@ impl App {
                 clicked
             });
             if clicked {
-                open = Some(s.clone());
+                open = Some((*s).clone());
             }
         }
+        drop(list);
         if let Some(s) = open {
             self.open_report(&s);
         }
@@ -104,18 +105,32 @@ impl App {
     fn report_view(&mut self, ui: &mut egui::Ui) {
         let mut back = false;
         let mut delete = None;
+        let mut ask_delete = false;
+        let mut cancel_delete = false;
         let mut show = self.show_charts;
         {
             let r = self.report.as_ref().unwrap();
             let sm = &r.summary;
+            let confirming = self.confirm_delete == Some(r.sid);
             ui.horizontal(|ui| {
                 if ui.button("Back").clicked() {
                     back = true;
                 }
                 ui.label(RichText::new(format!("{} session report", r.session.game)).size(26.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(RichText::new("Delete").color(BAD)).clicked() {
-                        delete = Some(r.sid);
+                    // A session still recording has open files; it can be deleted once it ends.
+                    if r.session.end_ms.is_some() {
+                        if confirming {
+                            if ui.button("Cancel").clicked() {
+                                cancel_delete = true;
+                            }
+                            if ui.button(RichText::new("Yes, delete").color(BAD)).clicked() {
+                                delete = Some(r.sid);
+                            }
+                            ui.label(RichText::new("Delete this session permanently?").color(BAD));
+                        } else if ui.button(RichText::new("Delete").color(BAD)).clicked() {
+                            ask_delete = true;
+                        }
                     }
                     ui.label(muted(fmt_date(r.session.start_ms)));
                 });
@@ -283,13 +298,21 @@ impl App {
             }
         }
         self.show_charts = show;
+        if ask_delete {
+            self.confirm_delete = self.report.as_ref().map(|r| r.sid);
+        }
+        if back || cancel_delete {
+            self.confirm_delete = None;
+        }
         if back {
             self.report = None;
         }
         if let (Some(sid), Some(c)) = (delete, &self.conn) {
             let _ = db::delete_session(c, sid);
             self.report = None;
+            self.confirm_delete = None;
             self.last_poll = None;
+            self.list_at = None;
             self.toast("Session deleted");
         }
     }

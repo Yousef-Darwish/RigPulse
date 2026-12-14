@@ -18,7 +18,7 @@ pub struct Game {
     /// Local artwork the launcher already keeps on this PC (cover, icon or logo). Empty = none found.
     #[serde(default)]
     pub art: String,
-    /// "cover" (portrait image, fill the card) or "icon" (small image, centre it on a tinted card).
+    /// "cover" (portrait image, fill the card), "wide" (banner, shown whole) or "icon" (small image, centred on a tinted card).
     #[serde(default)]
     pub art_kind: String,
 }

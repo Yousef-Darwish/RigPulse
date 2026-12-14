@@ -81,7 +81,10 @@ impl App {
 
         section_title(ui, "During games");
         card(ui, |ui| {
-            ui.label(muted("These apps are closed when a game starts and reopened when it ends."));
+            ui.label(muted(
+                "These apps are closed when a game starts and reopened when it ends. Apps with a window are asked to close \
+                 first; if one stays open (for example to ask about unsaved work), it is left running.",
+            ));
             changed |= edit_list(ui, "close", &mut self.cfg.close_during_game, &mut self.new_close, "e.g. Medal.exe");
             changed |= ui.checkbox(&mut self.cfg.reopen_after_game, "Reopen them after the game").changed();
         });
@@ -112,6 +115,7 @@ impl App {
                     self.toast(format!("Removed {n} old sessions"));
                     self.storage_at = None;
                     self.last_poll = None;
+                    self.list_at = None;
                 }
             }
         });

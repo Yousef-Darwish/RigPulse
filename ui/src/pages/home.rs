@@ -4,6 +4,7 @@ use super::{heading, split};
 use crate::theme::*;
 use crate::{widgets, App, Tab};
 use eframe::egui::{self, RichText};
+use rigpulse_common::config::never_suggest_closing;
 use rigpulse_common::{db, report::Severity};
 
 enum Action {
@@ -44,7 +45,7 @@ impl App {
         }
         let last = self.sessions.iter().find(|s| s.end_ms.is_some()).cloned();
         if let Some(s) = last {
-            if let Some(sm) = Self::summary_of(&s) {
+            if let Some(sm) = self.summaries.get(&s.id) {
                 for f in sm.findings.iter().filter(|f| f.severity >= Severity::Warn).take(3) {
                     v.push(Rec {
                         severity: f.severity,
@@ -60,9 +61,9 @@ impl App {
                 let top = self.conn.as_ref().and_then(|c| db::top_procs(c, s.id, 6).ok()).unwrap_or_default();
                 self.home_bg = Some((s.id, top));
             }
-            let skip = ["System", "Registry", "dwm", "csrss", "svchost", "explorer", "audiodg", "MsMpEng", "rigpulse", "rigpulse-agent"];
+            // Never Windows, launchers, anti-cheat or browsers: closing those breaks the game or loses work.
             if let Some((_, top)) = &self.home_bg {
-                for (name, avg, _) in top.iter().filter(|(n, a, _)| *a >= 2.0 && !skip.iter().any(|k| k.eq_ignore_ascii_case(n))).take(2) {
+                for (name, avg, _) in top.iter().filter(|(n, a, _)| *a >= 2.0 && !never_suggest_closing(n)).take(2) {
                     let exe = format!("{name}.exe");
                     if !self.cfg.close_during_game.iter().any(|c| c.eq_ignore_ascii_case(&exe)) {
                         v.push(Rec {
@@ -84,6 +85,7 @@ impl App {
         let recs = self.recommendations();
         let mut chosen: Option<Action> = None;
         let last = self.sessions.iter().find(|s| s.end_ms.is_some()).cloned();
+        let last_sm = last.as_ref().and_then(|s| self.summaries.get(&s.id)).cloned();
         let now = self.sys_now;
         let recording = self.live_sid.is_some();
         let games = self.lib.games.iter().filter(|g| g.enabled).count();
@@ -101,7 +103,7 @@ impl App {
                         ui.label(RichText::new("All good").strong().color(GOOD));
                         ui.label(muted("Nothing needs attention. Play a game and RigPulse records it automatically."));
                     }
-                    for (i, r) in recs.into_iter().enumerate() {
+                    for r in recs {
                         egui::Frame::new().fill(CARD_HI).corner_radius(10).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -118,7 +120,6 @@ impl App {
                                 });
                             });
                         });
-                        let _ = i;
                     }
                 });
             },
@@ -134,7 +135,7 @@ impl App {
                     });
                     match &last {
                         Some(s) => {
-                            let sm = Self::summary_of(s);
+                            let sm = last_sm;
                             ui.label(RichText::new(&s.game).size(22.0).strong());
                             let d = s.end_ms.unwrap_or(s.start_ms) - s.start_ms;
                             ui.label(muted(format!("{} · {}", crate::fmt_date(s.start_ms), fmt_dur(d as f64 / 1000.0))));

@@ -101,6 +101,33 @@ impl Config {
     }
 }
 
+/// Apps RigPulse never suggests closing during games: Windows itself, game launchers and anti-cheat (games need
+/// them running), browsers (open tabs and forms) and RigPulse. `name` is an exe name, with or without ".exe".
+pub fn never_suggest_closing(name: &str) -> bool {
+    const NEVER: &[&str] = &[
+        // Windows and drivers
+        "system", "registry", "idle", "secure system", "memcompression", "smss", "csrss", "wininit", "winlogon",
+        "services", "lsass", "lsaiso", "svchost", "dwm", "explorer", "audiodg", "msmpeng", "nissrv", "fontdrvhost",
+        "sihost", "ctfmon", "conhost", "dllhost", "runtimebroker", "searchhost", "searchindexer", "searchprotocolhost",
+        "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "taskmgr", "wmiprvse", "spoolsv",
+        "taskhostw", "smartscreen", "lockapp", "applicationframehost", "systemsettings", "widgets", "vmmem",
+        "vmmemwsl", "msedgewebview2", "nvdisplay.container", "nvcontainer", "nvidia overlay", "nvidia share",
+        "rigpulse", "rigpulse-agent",
+        // Game launchers and stores
+        "steam", "steamwebhelper", "epicgameslauncher", "epicwebhelper", "riotclientservices", "riotclientux",
+        "riotclientuxrender", "battle.net", "agent", "eadesktop", "origin", "upc", "uplaywebcore", "ubisoftconnect",
+        "galaxyclient", "xboxpcapp", "xboxapp", "gamebar", "gamebarftserver", "gamingservices", "gamingservicesnet",
+        // Anti-cheat
+        "vgc", "vgtray", "easyanticheat", "easyanticheat_eos", "beservice", "faceit",
+        // Browsers
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "librewolf", "waterfox",
+        "zen", "iexplore",
+    ];
+    let lower = name.to_lowercase();
+    let n = lower.strip_suffix(".exe").unwrap_or(&lower);
+    NEVER.contains(&n) || crate::library::is_helper(n)
+}
+
 /// Re-reads a JSON settings file only when it changed on disk (one metadata call per check).
 pub struct Watched<T> {
     path: std::path::PathBuf,

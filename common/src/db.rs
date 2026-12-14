@@ -252,6 +252,12 @@ pub fn samples_since(st: &Store, sid: i64, after: i64) -> io::Result<Vec<Sample>
     Ok(read_samples(st, sid, 0)?.0.into_iter().filter(|s| s.t > after).collect())
 }
 
+/// Modified time of the sessions folder. Windows updates it when a session folder is added or removed, so the
+/// UI can skip re-reading every session when nothing changed.
+pub fn sessions_stamp(st: &Store) -> Option<std::time::SystemTime> {
+    fs::metadata(&st.root).and_then(|m| m.modified()).ok()
+}
+
 /// Newest first. `summary` is filled in for finished sessions.
 pub fn sessions(st: &Store, limit: i64) -> io::Result<Vec<Session>> {
     let mut ids: Vec<i64> = fs::read_dir(&st.root)?.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();

@@ -172,6 +172,15 @@ pub fn art_tile(ui: &mut Ui, name: &str, tex: Option<&egui::TextureHandle>, kind
         let scale = side / iw.max(ih);
         let r = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
         egui::Image::from_texture(t).paint_at(ui, r);
+    } else if kind == "wide" {
+        // Wide banner (Steam header when no portrait cover exists): whole image across the tile, not cropped.
+        let c = tint_for(name);
+        let p = ui.painter();
+        p.rect_filled(rect, 10.0, c.gamma_multiply(0.18));
+        p.rect_stroke(rect, 10.0, Stroke::new(1.0, c.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        let scale = (w / iw).min(h / ih);
+        let r = Rect::from_center_size(rect.center(), vec2(iw * scale, ih * scale));
+        egui::Image::from_texture(t).paint_at(ui, r);
     } else {
         // Cover fit: crop the image so it fills the tile without stretching.
         let (ia, ra) = (iw / ih, w / h);

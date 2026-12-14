@@ -41,6 +41,12 @@ struct App {
     last_poll: Option<Instant>,
     agent: Option<(i64, String)>,
     sessions: Vec<db::Session>,
+    /// Parsed `summary.json` per session id, filled when the list loads (not parsed every frame).
+    summaries: std::collections::HashMap<i64, report::Summary>,
+    /// Modified time of the sessions folder at the last full load: changes when a session is added or removed.
+    sessions_stamp: Option<std::time::SystemTime>,
+    /// Session id whose report asks "Delete permanently?".
+    confirm_delete: Option<i64>,
     live_sid: Option<i64>,
     live: Vec<db::Sample>,
     live_offset: u64,
@@ -81,6 +87,9 @@ impl App {
             last_poll: None,
             agent: None,
             sessions: vec![],
+            summaries: Default::default(),
+            sessions_stamp: None,
+            confirm_delete: None,
             live_sid: None,
             live: vec![],
             live_offset: 0,
@@ -143,15 +152,21 @@ impl App {
         self.last_poll = Some(Instant::now());
         let Some(c) = &self.conn else { return };
         self.agent = db::agent_status(c);
-        // The full list matters on Home/Sessions/Library; elsewhere just check the newest session.
-        let full = matches!(self.tab, Tab::Sessions | Tab::Library)
-            || self.sessions.is_empty()
-            || self.list_at.map_or(true, |t| t.elapsed() > Duration::from_secs(15));
+        // Reload every session only when one was added or removed (folder time changes), after a delete or
+        // clean-up (list_at reset), or once a minute. Otherwise just refresh the newest session.
+        let stamp = db::sessions_stamp(c);
+        let full = self.sessions.is_empty() || stamp != self.sessions_stamp || self.list_at.map_or(true, |t| t.elapsed() > Duration::from_secs(60));
         if full {
             self.sessions = db::sessions(c, 500).unwrap_or_default();
+            self.summaries = self.sessions.iter().filter_map(|s| Some((s.id, Self::parse_summary(s)?))).collect();
+            self.sessions_stamp = stamp;
             self.list_at = Some(Instant::now());
             self.caps = Caps::load();
         } else if let Some(newest) = db::sessions(c, 1).ok().and_then(|v| v.into_iter().next()) {
+            match Self::parse_summary(&newest) {
+                Some(sm) => self.summaries.insert(newest.id, sm),
+                None => self.summaries.remove(&newest.id),
+            };
             match self.sessions.first() {
                 Some(f) if f.id == newest.id => self.sessions[0] = newest,
                 _ => self.sessions.insert(0, newest),
@@ -168,13 +183,12 @@ impl App {
                 self.live.append(&mut new);
                 self.live_offset = off;
             }
-            // Keep the last 10 minutes in memory for the live view.
-            if self.live.len() > 600 {
-                let cut = self.live.len() - 600;
-                self.live.drain(..cut);
-            }
-            let window = &self.live[self.live.len().saturating_sub(120)..];
-            self.live_summary = Some(report::summarize(window, None, &[]));
+            // By time, not sample count, so 2 s and 5 s sampling show the same spans.
+            let last_t = self.live.last().map_or(0, |s| s.t);
+            let cut = self.live.partition_point(|s| s.t < last_t - 600_000); // keep the last 10 minutes
+            self.live.drain(..cut);
+            let from = self.live.partition_point(|s| s.t < last_t - 120_000); // summary of the last 2 minutes
+            self.live_summary = Some(report::summarize(&self.live[from..], None, &[]));
         } else {
             self.live_summary = None;
         }
@@ -194,7 +208,7 @@ impl App {
         }
     }
 
-    fn summary_of(s: &db::Session) -> Option<report::Summary> {
+    fn parse_summary(s: &db::Session) -> Option<report::Summary> {
         s.summary.as_deref().and_then(|j| serde_json::from_str(j).ok())
     }
 
@@ -202,14 +216,15 @@ impl App {
         let Some(c) = &self.conn else { return };
         let samples = db::samples_since(c, s.id, 0).unwrap_or_default();
         let top = db::top_procs(c, s.id, 8).unwrap_or_default();
-        let summary = Self::summary_of(s).unwrap_or_else(|| report::summarize(&samples, None, &top));
+        let summary = self.summaries.get(&s.id).cloned().unwrap_or_else(|| report::summarize(&samples, None, &top));
         let previous = self
             .sessions
             .iter()
             .filter(|o| o.game == s.game && o.start_ms < s.start_ms && o.end_ms.is_some())
             .max_by_key(|o| o.start_ms)
-            .and_then(|o| Self::summary_of(o).map(|sm| (o.clone(), sm)));
+            .and_then(|o| self.summaries.get(&o.id).map(|sm| (o.clone(), sm.clone())));
         self.report = Some(Report { sid: s.id, session: s.clone(), samples, summary, top, previous });
+        self.confirm_delete = None;
         self.tab = Tab::Sessions;
     }
 
