@@ -29,9 +29,10 @@ pub struct Library {
     pub games: Vec<Game>,
 }
 
-/// Exes inside game folders that are not the game itself.
+/// Exes inside game folders that are not the game itself. Matched as parts of the exe name, so each entry must
+/// not be a word a game could be named with (plain "crash" caught Crash Bandicoot).
 const HELPERS: &[&str] = &[
-    "crash", "report", "setup", "install", "unins", "redist", "vcredist", "dxsetup", "prereq", "easyanticheat",
+    "crashhandler", "crashpad", "crashsender", "report", "setup", "install", "unins", "redist", "vcredist", "dxsetup", "prereq", "easyanticheat",
     "battleye", "beservice", "launcher", "updater", "helper", "cefprocess", "webhelper", "overlay", "riotclient",
     "leagueclient", "vgc", "socialclub", "eac_", "anticheat", "bootstrap", "service",
 ];

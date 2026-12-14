@@ -8,7 +8,7 @@ pub struct Features {
     pub fps: bool,
     /// Per-thread CPU of the game (busiest thread). Costs one thread snapshot per sample.
     pub game_threads: bool,
-    /// NVIDIA GPU via NVML.
+    /// GPU: full detail via NVML on NVIDIA, usage only on other GPUs.
     pub gpu: bool,
     /// Ping to router and 1.1.1.1 once a second.
     pub ping: bool,
@@ -70,7 +70,11 @@ impl Config {
         let path = crate::config_path();
         match std::fs::read_to_string(&path) {
             // Tolerate a byte-order mark (Notepad / PowerShell add one).
-            Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_default(),
+            Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_else(|_| {
+                // Keep the unreadable file as config.bad.json, so a later save can't destroy the user's settings.
+                let _ = std::fs::copy(&path, path.with_extension("bad.json"));
+                Config::default()
+            }),
             Err(_) => {
                 let c = Config::default();
                 c.save();

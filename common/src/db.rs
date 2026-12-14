@@ -143,10 +143,6 @@ pub fn open_rw() -> io::Result<Store> {
     Ok(Store { root })
 }
 
-pub fn open_ui() -> io::Result<Store> {
-    open_rw()
-}
-
 impl Store {
     fn dir(&self, sid: i64) -> PathBuf {
         self.root.join(sid.to_string())

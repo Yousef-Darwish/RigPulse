@@ -12,9 +12,11 @@ RigPulse records game performance on Windows. This file tells a person or an AI 
 |---|---|
 | `config.json` | User settings (games, tracking switches, storage limits) |
 | `library.json` | Installed games found by the launcher scan |
-| `agent.status` | Line 1: last heartbeat (Unix ms). Line 2: `idle` or `recording <game>` |
+| `agent.status` | Line 1: last heartbeat (Unix ms), written every 10 s while idle and about every 5 s while recording. Line 2: `idle` or `recording <game>` |
 | `caps.json` | What works on this PC: `fps_ok` (frame capture allowed), `gpu_source` (`nvml` = NVIDIA full detail, `pdh` = any GPU, usage only, `none`), `gpu_name`, `cpu_power`. Explains empty columns |
-| `agent.log` | Collector log: start, game detected, session ended, errors |
+| `agent.log` | Collector log: start, game detected, session ended, apps closed or left running, errors |
+| `closed.json` | Only while a game runs: apps closed for it (`exe`, `path`), so they are reopened even if the collector stops mid-game. Deleted once they are reopened |
+| `config.bad.json` | A copy of a `config.json` that couldn't be read (RigPulse used default settings instead). Fix it and copy it back, or delete it |
 | `sessions\<id>\` | One folder per game session. `<id>` = start time in Unix ms |
 
 ## One session folder
@@ -26,7 +28,7 @@ RigPulse records game performance on Windows. This file tells a person or an AI 
 | `procs.csv` | Every 5 s | Top background apps by CPU |
 | `summary.json` | When the game exits | Session averages, lows, limiter, findings |
 
-A session with `end_ms: null` in `meta.json` and no `summary.json` is still recording, or was cut off by a crash. The collector closes cut-off sessions at their last sample the next time it starts.
+A session with `end_ms: null` in `meta.json` and no `summary.json` is still recording, or was cut off by a crash. The collector closes cut-off sessions at their last sample the next time it starts, and writes their `summary.json` (lows estimated from the per-sample columns).
 
 ### `meta.json`
 
@@ -102,14 +104,14 @@ Written once when the game exits. Built from **analysed seconds only**: game in 
 
 | Field | Meaning |
 |---|---|
-| `duration_s`, `analysed_s` | Session length and the part that was analysed |
+| `duration_s`, `analysed_s` | Session length and the part that was analysed, in seconds |
 | `fps_avg`, `low1`, `low01` | Over every frame of the analysed time when `lows_exact` is true |
-| `stutter_count`, `stutter_times` | Seconds with a frame over 2.5× the typical frame time and over 25 ms |
+| `stutter_count`, `stutter_times` | Samples (seconds, at 1-second sampling) with a frame over 2.5× the typical frame time and over 25 ms |
 | `game_thread_p90` | 90th percentile of `game_thread_pct` |
 | `cpu_mhz_p50`, `cpu_mhz_peak` | Typical in-game clock vs. the highest the CPU reached in the session |
 | `cpu_w_p50`, `cpu_w_peak` | Same for CPU power |
-| `ping_gw_p50/p99`, `ping_net_p50/p99`, `ping_loss_pct` | Network |
-| `limiter` | One-line verdict on what limited FPS |
+| `ping_gw_p50/p99`, `ping_net_p50/p99`, `ping_loss_pct` | Network. Loss only counts targets that answered at least once (many routers never answer pings) |
+| `limiter` | One-line verdict on what limited FPS. Says "GPU not measured" when the GPU column is empty |
 | `findings[]` | `{severity: Good/Info/Warn/Bad, title, detail, fix}` sorted worst first |
 | `events[]` | Alert history: `{kind, severity, title, detail, start_t, end_t}` (Unix ms). Kinds: `fps_drop` (below 70% of typical FPS for 10 s+), `stutter` (3+ stutters within 20 s), `ram` (90%+ for 30 s+), `ping_local`, `ping_net`, `cpu_power` (clock under 75% of peak at flat power for 60 s+), `gpu_thermal`. Same-kind alerts under 2 minutes apart are merged |
 | `gpu_vram_peak` | Highest VRAM use in GB |

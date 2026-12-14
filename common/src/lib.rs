@@ -18,10 +18,6 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
-pub fn db_path() -> PathBuf {
-    data_dir().join("rigpulse.db")
-}
-
 pub fn config_path() -> PathBuf {
     data_dir().join("config.json")
 }
@@ -69,8 +65,23 @@ pub fn gpu_name() -> String {
         .filter_map(|k| class.open_subkey(k).ok()?.get_value::<String, _>("DriverDesc").ok())
         .filter(|n| !["Virtual", "Basic Display", "Basic Render", "Remote", "Hyper-V", "Parsec", "Meta"].iter().any(|x| n.contains(x)))
         .collect();
-    let discrete = |n: &&String| ["NVIDIA", "AMD", "Radeon", "Arc"].iter().any(|x| n.contains(x));
-    names.iter().find(discrete).or(names.first()).cloned().unwrap_or_default()
+    pick_gpu(&names)
+}
+
+/// The discrete card from a list of adapter names. Ranked by name because integrated GPUs also carry "Radeon" or
+/// "Arc" in their names, and report large shared memory, so neither "contains AMD" nor memory size tells them apart.
+fn pick_gpu(names: &[String]) -> String {
+    let rank = |n: &String| {
+        let n = n.to_ascii_lowercase();
+        if n.contains("nvidia") {
+            0
+        } else if ["radeon rx", "radeon pro", "arc(tm) a", "arc(tm) b", "arc a", "arc b"].iter().any(|x| n.contains(x)) {
+            1
+        } else {
+            2
+        }
+    };
+    names.iter().min_by_key(|n| rank(n)).cloned().unwrap_or_default()
 }
 
 /// CPU model name from the registry, e.g. "Intel(R) Core(TM) Ultra 9 275HX".

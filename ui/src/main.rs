@@ -82,7 +82,7 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         theme::apply(&cc.egui_ctx);
         let mut app = Self {
-            conn: db::open_ui().ok(),
+            conn: db::open_rw().ok(),
             tab: Tab::Home,
             last_poll: None,
             agent: None,
