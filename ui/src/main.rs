@@ -226,7 +226,7 @@ impl App {
                 self.live_offset = off;
             }
             // Re-analyse the session so far when rows arrived, at most every 5 seconds.
-            if grew && self.live_summary_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
+            if grew && self.live_summary_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
                 self.live_summary = Some(report::summarize(&self.live, None, &[]));
                 self.live_summary_at = Some(Instant::now());
             }
