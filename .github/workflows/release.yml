@@ -121,11 +121,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
+          # Release notes: this version's section of CHANGELOG.md, plus how to check the download.
+          $log = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($log, "(?ms)^## ${{ steps.ver.outputs.version }} .*?(?=^## |\z)")
+          $notes = if ($m.Success) { $m.Value -replace '^## [^\r\n]*\r?\n', '' } else { "RigPulse ${{ steps.ver.outputs.version }}" }
+          $notes += "`n`n**Install:** download ``RigPulse-Setup-${{ steps.ver.outputs.version }}.exe`` and run it. ``SHA256SUMS.txt`` lists its SHA-256."
+          Set-Content -Encoding utf8 "$env:RUNNER_TEMP\notes.md" $notes
           $files = @((Get-ChildItem dist\RigPulse-Setup-*.exe).FullName) + 'dist\SHA256SUMS.txt'
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
           } else {
-            gh release create $tag @files --draft --title "RigPulse ${{ steps.ver.outputs.version }}" --generate-notes
+            gh release create $tag @files --draft --title "RigPulse ${{ steps.ver.outputs.version }}" --notes-file "$env:RUNNER_TEMP\notes.md"
           }
           if ($LASTEXITCODE -ne 0) { throw 'gh release failed' }

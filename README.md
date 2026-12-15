@@ -45,6 +45,7 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 | --- | --- | --- |
 | [Data format](docs/DATA_FORMAT.md) | Anyone analysing sessions, including AI agents | Every file and column, the summary fields, and how the verdict is worked out |
 | [Install guide](docs/INSTALL.md) | Windows release users | Setup, enabling FPS capture, updates, uninstalling |
+| [Changelog](CHANGELOG.md) | Everyone | What changed in each release |
 
 ## How it works
 
@@ -246,6 +247,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 │   └── src/
 │       ├── pages/          addons, home, library, live, performance, sessions, settings, system
 │       └── charts, covers, main, monitor, net, system, theme, update, widgets
+├── CHANGELOG.md
 ├── Cargo.toml
 ├── LICENSE
 └── README.md
