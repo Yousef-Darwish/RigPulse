@@ -45,6 +45,16 @@ pub struct Config {
     pub keep_days: u32,
     /// Oldest sessions are deleted when all sessions together exceed this (0 = no limit).
     pub max_storage_mb: u64,
+    /// Optional extras, all off by default.
+    pub addons: AddOns,
+}
+
+/// Optional extras on the Add-ons page. Every one is off until the user turns it on.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AddOns {
+    /// The collector turns Wi-Fi off and on when nothing comes back from the network for 1.5 s.
+    pub wifi_reset: bool,
 }
 
 impl Default for Config {
@@ -65,6 +75,7 @@ impl Default for Config {
             sample_secs: 1,
             keep_days: 90,
             max_storage_mb: 500,
+            addons: AddOns::default(),
         }
     }
 }
@@ -173,6 +184,16 @@ mod tests {
         for name in ["Discord", "Spotify.exe", "OneDrive", "Medal"] {
             assert!(!never_suggest_closing(name), "{name} may be suggested");
         }
+    }
+
+    #[test]
+    fn addons_are_off_by_default_and_in_older_configs() {
+        assert!(!Config::default().addons.wifi_reset);
+        // A config.json saved before add-ons existed has no "addons" key.
+        let old: Config = serde_json::from_str(r#"{ "auto_detect": true, "sample_secs": 2 }"#).unwrap();
+        assert!(!old.addons.wifi_reset);
+        let on: Config = serde_json::from_str(r#"{ "addons": { "wifi_reset": true } }"#).unwrap();
+        assert!(on.addons.wifi_reset);
     }
 
     #[test]

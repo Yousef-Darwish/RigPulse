@@ -5,7 +5,7 @@ use super::heading;
 use crate::monitor::{Group, Snapshot};
 use crate::system::SystemInfo;
 use crate::theme::*;
-use crate::widgets::{kv, ring};
+use crate::widgets::{gauge_card, kv};
 use crate::App;
 use eframe::egui::{self, vec2, Align2, FontId, RichText, Sense, Stroke};
 
@@ -100,10 +100,10 @@ impl App {
             let mut section = |ui: &mut egui::Ui, title: &str, list: &[Group]| {
                 let total_cpu: f64 = list.iter().map(|g| g.cpu).sum();
                 let total_mem: f64 = list.iter().map(|g| g.mem_gb).sum();
-                let count: usize = list.iter().map(|g| g.count).sum();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(title).size(16.0).family(semibold_family()));
-                    ui.label(muted(count.to_string()));
+                    // Programs, as Hone counts them; each row shows its own process count.
+                    ui.label(muted(list.len().to_string()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let v = if by_mem { fmt_mem(total_mem) } else { fmt_cpu(total_cpu) };
                         ui.label(RichText::new(v).size(15.0).family(semibold_family()));
@@ -173,9 +173,14 @@ impl App {
 
     /// Takes the latest reading from the sampler thread and turns new exe icons into textures.
     pub(crate) fn poll_perf(&mut self, ctx: &egui::Context) {
-        let open = self.tab == crate::Tab::Performance;
-        self.perf_active.store(open, std::sync::atomic::Ordering::Relaxed);
-        if open && self.perf_rx.is_none() {
+        use crate::monitor::{BASIC, FULL, OFF};
+        let mode = match self.tab {
+            crate::Tab::Performance => FULL,
+            crate::Tab::Home => BASIC, // Home's CPU, GPU and RAM bars
+            _ => OFF,
+        };
+        self.perf_active.store(mode, std::sync::atomic::Ordering::Relaxed);
+        if mode != OFF && self.perf_rx.is_none() {
             self.perf_rx = Some(crate::monitor::start(self.perf_active.clone()));
         }
         let Some(rx) = &self.perf_rx else { return };
@@ -198,14 +203,15 @@ impl App {
 fn cpu_card(ui: &mut egui::Ui, s: &Snapshot, sys: &SystemInfo, show_cores: bool) -> egui::Response {
     let name = crate::system::tidy_name(&sys.cpu);
     let temp = s.cpu_temp.map(|t| temp_color(Some(t), CPU_TEMP_LIMIT));
-    component(ui, "CPU", &name, s.cpu, load_color(s.cpu), temp, |ui| {
+    gauge_card(ui, "CPU", &name, s.cpu, load_color(s.cpu), temp, |ui| {
         kv(ui, "Temp", fmt_temp(s.cpu_temp));
         kv(ui, "Clock speed", s.cpu_ghz.map_or("–".into(), |g| format!("{g:.2} GHz")));
         if sys.cpu_base_mhz > 0 {
             kv(ui, "Base clock", format!("{:.2} GHz", sys.cpu_base_mhz as f64 / 1000.0));
         }
         ui.add_space(2.0);
-        ui.label(RichText::new(if show_cores { "Hide cores ▴" } else { "Show every core ▾" }).color(CELADON).size(13.0));
+        // Plain words: the Inter font has no ▾/▴ arrows (they drew as boxes).
+        ui.label(RichText::new(if show_cores { "Hide cores" } else { "Show every core" }).color(CELADON).size(13.0));
     })
     .on_hover_text("Click to see every core")
 }
@@ -216,7 +222,7 @@ fn gpu_card(ui: &mut egui::Ui, s: &Snapshot, sys: &SystemInfo) {
         set_gpu_temp_limit(limit); // so the charts rate GPU °C against the same point
     }
     let temp = s.gpu_temp.map(|t| temp_color(Some(t), s.gpu_slowdown.unwrap_or(90.0)));
-    component(ui, "GPU", &name, s.gpu, gpu_color(s.gpu), temp, |ui| {
+    gauge_card(ui, "GPU", &name, s.gpu, gpu_color(s.gpu), temp, |ui| {
         kv(ui, "Temp", fmt_temp(s.gpu_temp));
         if let Some(g) = s.gpu_ghz {
             kv(ui, "Clock speed", format!("{g:.2} GHz"));
@@ -237,7 +243,7 @@ fn ram_card(ui: &mut egui::Ui, s: &Snapshot, sys: &SystemInfo) {
     let pct = (s.ram_total_gb > 0.0).then(|| 100.0 * s.ram_used_gb / s.ram_total_gb);
     let installed: f64 = sys.ram_sticks.iter().map(|m| m.size_gb).sum();
     let sub = if installed > 0.0 { format!("{installed:.0} GB installed") } else { format!("{:.0} GB", s.ram_total_gb) };
-    component(ui, "RAM", &sub, pct, ram_color(pct), None, |ui| {
+    gauge_card(ui, "RAM", &sub, pct, ram_color(pct), None, |ui| {
         kv(ui, "In use", format!("{:.1} / {:.1} GB", s.ram_used_gb, s.ram_total_gb));
         if let Some(c) = s.ram_cached_gb {
             kv(ui, "Cached", format!("{c:.1} GB"));
@@ -246,40 +252,6 @@ fn ram_card(ui: &mut egui::Ui, s: &Snapshot, sys: &SystemInfo) {
             kv(ui, "Speed", format!("{speed} MT/s"));
         }
     });
-}
-
-/// A Hone-style component card: title, the part's name, a ring gauge, then detail rows. Returns the card's
-/// response so the CPU card can be clicked. `temp` adds a small coloured dot when a temperature is known.
-fn component(
-    ui: &mut egui::Ui,
-    title: &str,
-    sub: &str,
-    v: Option<f64>,
-    c: egui::Color32,
-    temp: Option<egui::Color32>,
-    rows: impl FnOnce(&mut egui::Ui),
-) -> egui::Response {
-    let inner = egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(12)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(18.0).family(semibold_family()));
-                if let Some(tc) = temp {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                        ui.painter().circle_filled(r.center(), 4.0, tc);
-                    });
-                }
-            });
-            ui.add(egui::Label::new(muted(sub)).truncate());
-            ui.vertical_centered(|ui| ring(ui, 120.0, v, 100.0, &fmt_opt(v, 0, "%"), c));
-            rows(ui);
-        });
-    inner.response.interact(Sense::click())
 }
 
 fn cores_card(ui: &mut egui::Ui, s: &Snapshot) {

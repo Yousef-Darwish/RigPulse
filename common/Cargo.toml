@@ -11,3 +11,5 @@ serde.workspace = true
 serde_json.workspace = true
 winreg = "0.56"
 windows.workspace = true
+# NVIDIA readings for both programs (loads nvml.dll at run time; other GPUs use Windows counters).
+nvml-wrapper = "0.13"

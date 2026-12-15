@@ -155,9 +155,6 @@ impl Store {
     fn read_meta(&self, sid: i64) -> Option<Session> {
         serde_json::from_str(&fs::read_to_string(self.dir(sid).join("meta.json")).ok()?).ok()
     }
-    pub fn session_dir(&self, sid: i64) -> PathBuf {
-        self.dir(sid)
-    }
 }
 
 /// Open files for one recording session. One `write` call per sample; no reopen, no buffering delay.
@@ -204,9 +201,9 @@ pub fn end_session(st: &Store, id: i64, end_ms: i64, summary_json: &str) -> io::
 /// Sessions left open by a crash or power loss get closed at their last sample, with a summary built from
 /// the stored samples (lows are estimated: the per-frame histogram only exists while recording).
 pub fn close_orphans(st: &Store) -> io::Result<()> {
-    for s in sessions(st, i64::MAX)? {
+    for s in metas(st)? {
         if s.end_ms.is_none() {
-            let samples = samples_since(st, s.id, 0)?;
+            let samples = samples(st, s.id)?;
             let last = samples.last().map_or(s.start_ms, |x| x.t);
             let top = top_procs(st, s.id, 8).unwrap_or_default();
             let summary = crate::report::summarize(&samples, None, &top);
@@ -216,9 +213,13 @@ pub fn close_orphans(st: &Store) -> io::Result<()> {
     Ok(())
 }
 
+/// Written to a temporary file and renamed over the old one, so the window never reads half a file (which it
+/// would show as "Collector off").
 pub fn heartbeat(st: &Store, status: &str) -> io::Result<()> {
     let p = st.root.parent().unwrap_or(&st.root).join("agent.status");
-    fs::write(p, format!("{}\n{status}", crate::now_ms()))
+    let tmp = p.with_extension("status.tmp");
+    fs::write(&tmp, format!("{}\n{status}", crate::now_ms()))?;
+    fs::rename(tmp, p)
 }
 
 pub fn agent_status(st: &Store) -> Option<(i64, String)> {
@@ -243,9 +244,9 @@ pub fn read_samples(st: &Store, sid: i64, offset: u64) -> io::Result<(Vec<Sample
     Ok((samples, offset + complete as u64))
 }
 
-/// Samples of a session with `t > after`, oldest first.
-pub fn samples_since(st: &Store, sid: i64, after: i64) -> io::Result<Vec<Sample>> {
-    Ok(read_samples(st, sid, 0)?.0.into_iter().filter(|s| s.t > after).collect())
+/// Every sample of a session, oldest first.
+pub fn samples(st: &Store, sid: i64) -> io::Result<Vec<Sample>> {
+    Ok(read_samples(st, sid, 0)?.0)
 }
 
 /// Modified time of the sessions folder. Windows updates it when a session folder is added or removed, so the
@@ -256,6 +257,15 @@ pub fn sessions_stamp(st: &Store) -> Option<std::time::SystemTime> {
 
 /// Newest first. `summary` is filled in for finished sessions.
 pub fn sessions(st: &Store, limit: i64) -> io::Result<Vec<Session>> {
+    list(st, limit, true)
+}
+
+/// Every session's details without its summary (clean-up and crash recovery need no more).
+fn metas(st: &Store) -> io::Result<Vec<Session>> {
+    list(st, i64::MAX, false)
+}
+
+fn list(st: &Store, limit: i64, with_summary: bool) -> io::Result<Vec<Session>> {
     let mut ids: Vec<i64> = fs::read_dir(&st.root)?.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
     ids.sort_unstable_by(|a, b| b.cmp(a));
     Ok(ids
@@ -263,7 +273,9 @@ pub fn sessions(st: &Store, limit: i64) -> io::Result<Vec<Session>> {
         .take(limit.max(0) as usize)
         .filter_map(|id| {
             let mut s = st.read_meta(id)?;
-            s.summary = fs::read_to_string(st.dir(id).join("summary.json")).ok();
+            if with_summary {
+                s.summary = fs::read_to_string(st.dir(id).join("summary.json")).ok();
+            }
             Some(s)
         })
         .collect())
@@ -307,7 +319,7 @@ pub fn storage(st: &Store) -> (u64, usize) {
 
 /// Deletes finished sessions older than `keep_days`, then the oldest ones until under `max_mb`. Returns how many.
 pub fn prune(st: &Store, keep_days: u32, max_mb: u64) -> usize {
-    let Ok(mut all) = sessions(st, i64::MAX) else { return 0 };
+    let Ok(mut all) = metas(st) else { return 0 };
     all.retain(|s| s.end_ms.is_some());
     all.sort_by_key(|s| s.start_ms); // oldest first
     let mut removed = 0;

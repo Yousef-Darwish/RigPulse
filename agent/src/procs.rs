@@ -1,39 +1,12 @@
 //! Process and thread tracking, plus the game-time close/reopen actions.
 
+pub use rigpulse_common::procs::{image_path, list, ProcInfo};
+use rigpulse_common::procs::{filetime, ProcTable};
 use std::collections::HashMap;
 use std::time::Instant;
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
-
-pub struct ProcInfo {
-    pub pid: u32,
-    pub exe: String,
-}
-
-pub fn list() -> Vec<ProcInfo> {
-    let mut out = Vec::with_capacity(400);
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
-        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        if Process32FirstW(snap, &mut e).is_ok() {
-            loop {
-                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-                out.push(ProcInfo { pid: e.th32ProcessID, exe: String::from_utf16_lossy(&e.szExeFile[..len]) });
-                if Process32NextW(snap, &mut e).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-    }
-    out
-}
-
-fn ft(f: FILETIME) -> u64 {
-    ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
-}
 
 fn process_cpu_100ns(pid: u32) -> Option<u64> {
     unsafe {
@@ -41,7 +14,7 @@ fn process_cpu_100ns(pid: u32) -> Option<u64> {
         let (mut c, mut e, mut k, mut u) = Default::default();
         let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok();
         let _ = CloseHandle(h);
-        ok.then(|| ft(k) + ft(u))
+        ok.then(|| filetime(k) + filetime(u))
     }
 }
 
@@ -107,7 +80,7 @@ impl GameCpu {
                         if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, e.th32ThreadID) {
                             let (mut c, mut x, mut k, mut u) = Default::default();
                             if GetThreadTimes(h, &mut c, &mut x, &mut k, &mut u).is_ok() {
-                                cur.insert(e.th32ThreadID, ft(k) + ft(u));
+                                cur.insert(e.th32ThreadID, filetime(k) + filetime(u));
                             }
                             let _ = CloseHandle(h);
                         }
@@ -134,42 +107,24 @@ impl GameCpu {
     }
 }
 
-/// Per-process CPU over an interval, grouped by exe name. Used for the background-apps list.
+/// CPU of every process over the interval, grouped by exe name, for the background-apps list. The shared table keeps
+/// process handles open between samples instead of opening every process each time.
+#[derive(Default)]
 pub struct ProcSampler {
-    ncpu: f64,
-    last: HashMap<u32, (String, u64)>,
-    at: Option<Instant>,
+    table: ProcTable,
 }
 
 impl ProcSampler {
     pub fn new() -> Self {
-        Self { ncpu: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64, last: HashMap::new(), at: None }
+        Self::default()
     }
 
-    /// Top `n` processes by CPU % of all cores, excluding `skip_pid` and idle.
+    /// Top `n` processes by CPU % of all cores, excluding `skip_pid` (the game).
     pub fn top(&mut self, skip_pid: u32, n: usize) -> Vec<(String, f64)> {
-        let now = Instant::now();
-        let mut cur = HashMap::new();
-        for p in list() {
-            if p.pid == 0 || p.pid == skip_pid {
-                continue;
-            }
-            if let Some(t) = process_cpu_100ns(p.pid) {
-                cur.insert(p.pid, (p.exe, t));
-            }
-        }
         let mut by_name: HashMap<String, f64> = HashMap::new();
-        if let Some(at) = self.at {
-            let dt = now.duration_since(at).as_secs_f64() * 1e7;
-            for (pid, (name, t)) in &cur {
-                if let Some((_, prev)) = self.last.get(pid) {
-                    let pct = t.saturating_sub(*prev) as f64 / dt / self.ncpu * 100.0;
-                    *by_name.entry(name.trim_end_matches(".exe").to_string()).or_default() += pct;
-                }
-            }
+        for p in self.table.sample(false).into_iter().filter(|p| p.pid != skip_pid) {
+            *by_name.entry(p.exe.trim_end_matches(".exe").to_string()).or_default() += p.cpu;
         }
-        self.last = cur;
-        self.at = Some(now);
         let mut v: Vec<(String, f64)> = by_name.into_iter().filter(|(_, c)| *c >= 0.1).collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
         v.truncate(n);
@@ -213,17 +168,6 @@ fn visible_windows() -> Vec<Win> {
 /// PIDs that own a visible top-level window of at least 640x480 (games have one; helpers usually don't).
 pub fn windowed_pids() -> std::collections::HashSet<u32> {
     visible_windows().into_iter().filter(|w| w.2 >= 640 && w.3 >= 480).map(|w| w.0).collect()
-}
-
-pub fn image_path(pid: u32) -> Option<String> {
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-        let _ = CloseHandle(h);
-        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
-    }
 }
 
 /// Closes the listed apps without losing anyone's work. Each app (all processes of one exe) is handled as a whole:

@@ -64,11 +64,12 @@ impl Limits {
         (self.hz * 0.3).max(30.0).min(self.low_good()).round()
     }
     /// RAM: orange when less than 20% (at least 2 GB) is free, red under 8% (at least 1 GB). As "% used".
+    /// The same limits the report uses (`report::ram_limits_pct`).
     pub fn ram_warn_pct(&self) -> f64 {
-        100.0 - 100.0 * (self.ram_gb * 0.2).max(2.0) / self.ram_gb
+        rigpulse_common::report::ram_limits_pct(self.ram_gb).0
     }
     pub fn ram_bad_pct(&self) -> f64 {
-        100.0 - 100.0 * (self.ram_gb * 0.08).max(1.0) / self.ram_gb
+        rigpulse_common::report::ram_limits_pct(self.ram_gb).1
     }
 }
 
@@ -161,7 +162,7 @@ pub fn net_ping_color(ms: Option<f64>) -> Color32 {
 pub fn clock_color(ghz: Option<f64>, peak: f64) -> Color32 {
     match ghz {
         None => MUTED,
-        Some(v) if peak > 0.0 && v < peak * 0.75 => ORANGE,
+        Some(v) if peak > 0.0 && v < peak * rigpulse_common::report::POWER_HELD_SHARE => ORANGE,
         Some(_) => GREEN,
     }
 }

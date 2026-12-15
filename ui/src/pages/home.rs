@@ -58,7 +58,7 @@ impl App {
             }
             // Busy background apps not already closed during games: one click adds them.
             if self.home_bg.as_ref().map_or(true, |(id, _)| *id != s.id) {
-                let top = self.conn.as_ref().and_then(|c| db::top_procs(c, s.id, 6).ok()).unwrap_or_default();
+                let top = self.store.as_ref().and_then(|c| db::top_procs(c, s.id, 6).ok()).unwrap_or_default();
                 self.home_bg = Some((s.id, top));
             }
             // Never Windows, launchers, anti-cheat or browsers: closing those breaks the game or loses work.
@@ -86,7 +86,9 @@ impl App {
         let mut chosen: Option<Action> = None;
         let last = self.sessions.iter().find(|s| s.end_ms.is_some()).cloned();
         let last_sm = last.as_ref().and_then(|s| self.summaries.get(&s.id)).cloned();
-        let now = self.sys_now;
+        // Home's bars come from the live sampler (monitor), which reads only CPU, GPU and RAM while Home is open.
+        let now = self.perf.as_ref().map(|s| (s.cpu, s.gpu, s.ram_pct, s.ram_used_gb, s.ram_total_gb)).unwrap_or_default();
+        let (cpu_now, gpu_now, ram_now, ram_used, ram_total) = now;
         let recording = self.live_sid.is_some();
         let games = self.lib.games.iter().filter(|g| g.enabled).count();
         let mut go: Option<Tab> = None;
@@ -145,9 +147,9 @@ impl App {
                             ui.add_space(4.0);
                             ui.columns(3, |c| {
                                 let sm = sm.clone().unwrap_or_default();
-                                mini(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg));
-                                mini(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1));
-                                mini(&mut c[2], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg));
+                                widgets::stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg), 22.0);
+                                widgets::stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1), 22.0);
+                                widgets::stat(&mut c[2], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg), 22.0);
                             });
                             if let Some(sm) = sm {
                                 // The limiter is a verdict, not a problem: neutral tag. Problems are listed on the left.
@@ -162,11 +164,11 @@ impl App {
                 card(ui, |ui| {
                     ui.label(RichText::new(if recording { "Right now (recording)" } else { "Right now" }).size(17.0).strong());
                     ui.add_space(4.0);
-                    widgets::usage_bar(ui, "CPU", now.cpu, load_color(now.cpu));
-                    widgets::usage_bar(ui, "RAM", now.ram, ram_color(now.ram));
-                    widgets::usage_bar(ui, "GPU", now.gpu, gpu_color(now.gpu));
-                    if let (Some(u), Some(t)) = (now.ram_used_gb, now.ram_total_gb) {
-                        ui.label(muted(format!("{u:.1} of {t:.0} GB memory in use")));
+                    widgets::usage_bar(ui, "CPU", cpu_now, load_color(cpu_now));
+                    widgets::usage_bar(ui, "RAM", ram_now, ram_color(ram_now));
+                    widgets::usage_bar(ui, "GPU", gpu_now, gpu_color(gpu_now));
+                    if ram_total > 0.0 {
+                        ui.label(muted(format!("{ram_used:.1} of {ram_total:.0} GB memory in use")));
                     }
                 });
                 card(ui, |ui| {
@@ -205,7 +207,3 @@ impl App {
     }
 }
 
-fn mini(ui: &mut egui::Ui, label: &str, value: String, c: egui::Color32) {
-    ui.label(muted(label));
-    ui.label(RichText::new(value).size(22.0).family(semibold_family()).color(c));
-}

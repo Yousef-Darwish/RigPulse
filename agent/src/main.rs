@@ -9,6 +9,7 @@ mod install;
 mod ping;
 mod procs;
 mod sensors;
+mod wifi_reset;
 
 use rigpulse_common::config::{Config, Watched};
 use rigpulse_common::library::{self, Library};
@@ -87,6 +88,9 @@ fn main() {
         if caps.fps_ok { String::new() } else { format!(" fps_error={}", caps.fps_error) }
     ));
     caps.save();
+
+    // Add-on, off by default: it checks the setting itself and idles while it is off.
+    wifi_reset::start(log);
 
     let mut libw = Watched::new(rigpulse_common::data_dir().join("library.json"), Library::load);
     let mut det = Detector::default();
@@ -223,7 +227,7 @@ fn reanalyze() {
     let Ok(store) = db::open_rw() else { return };
     let mut n = 0;
     for s in db::sessions(&store, i64::MAX).unwrap_or_default().into_iter().filter(|s| s.end_ms.is_some()) {
-        let samples = db::samples_since(&store, s.id, 0).unwrap_or_default();
+        let samples = db::samples(&store, s.id).unwrap_or_default();
         let top = db::top_procs(&store, s.id, 8).unwrap_or_default();
         let mut sm = report::summarize(&samples, None, &top);
         // Keep exact lows recorded live, if the old summary had them.
@@ -247,6 +251,18 @@ fn report_result(r: Result<(), String>) {
     }
 }
 
+/// When the next sample is due. Normally one interval after the last one; if the loop fell more than an interval
+/// behind (a long stall, or a sleep the timer counted), the schedule restarts from now, so missed samples are
+/// skipped instead of written back-to-back with nearly the same time.
+fn next_tick(due: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = due + interval;
+    if next <= now {
+        now + interval
+    } else {
+        next
+    }
+}
+
 fn record(store: &db::Store, cfg: &Config, found: &Found) {
     let f = &cfg.features;
     let gpu = if f.gpu { sensors::Gpu::new() } else { None };
@@ -262,7 +278,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
             cpu: rigpulse_common::cpu_name(),
             cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
             gpu: gpu.as_ref().map(|g| g.name()).filter(|n| !n.is_empty()).unwrap_or_else(rigpulse_common::gpu_name),
-            ram_gb: (sensors::total_ram_gb() * 10.0).round() / 10.0,
+            ram_gb: rigpulse_common::memory().map_or(0.0, |m| (m.total_gb * 10.0).round() / 10.0),
         },
         ..Default::default()
     };
@@ -314,7 +330,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
         if next > now_i {
             std::thread::sleep(next - now_i);
         }
-        next += interval;
+        next = next_tick(next, Instant::now(), interval);
         let dt = last_tick.elapsed().as_secs_f64();
         last_tick = Instant::now();
         let t = now_ms();
@@ -353,7 +369,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
 
         let c = cpu.as_mut().map(|c| c.read()).unwrap_or_default();
         let g = gpu.as_ref().map(|g| g.read()).unwrap_or_default();
-        let (ram, ram_gb) = sensors::memory();
+        let (ram, ram_gb) = rigpulse_common::memory().map_or((None, None), |m| (Some(m.load_pct), Some(m.used_gb)));
         let p = pinger.as_ref().map(|p| p.read()).unwrap_or_default();
 
         let s = db::Sample {
@@ -393,7 +409,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
 
     drop(trace);
     drop(out);
-    let samples = db::samples_since(store, sid, 0).unwrap_or_default();
+    let samples = db::samples(store, sid).unwrap_or_default();
     let top = db::top_procs(store, sid, 8).unwrap_or_default();
     let summary = report::summarize(&samples, Some(&hist), &top);
     let json = serde_json::to_string_pretty(&summary).unwrap_or_default();
@@ -406,4 +422,21 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
         procs::reopen(&closed);
     }
     let _ = procs::take_closed(); // reopened (or not wanted): clear the record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_tick;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn falling_behind_skips_missed_samples() {
+        let s = Duration::from_secs(1);
+        let t0 = Instant::now();
+        // On time: the next sample is one interval after the last one was due.
+        assert_eq!(next_tick(t0, t0 + Duration::from_millis(5), s), t0 + s);
+        // Ten minutes behind (a stall or a sleep): one interval from now, not 600 back-to-back samples.
+        let late = t0 + Duration::from_secs(600);
+        assert_eq!(next_tick(t0, late, s), late + s);
+    }
 }

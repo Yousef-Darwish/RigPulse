@@ -1,6 +1,6 @@
 //! One file per page. Each adds `impl App` methods; child modules can use App's private fields.
 
-pub mod colours;
+mod addons;
 mod home;
 mod library;
 mod performance;
@@ -8,6 +8,8 @@ mod live;
 mod sessions;
 mod settings;
 mod system;
+
+pub(crate) use sessions::breakdown_rows;
 
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -46,4 +48,45 @@ pub(crate) fn split(ui: &mut egui::Ui, left_share: f32, left: impl FnOnce(&mut e
             right(ui);
         });
     });
+}
+
+/// Setup banners shown at the top of Live and Settings: FPS capture not allowed yet, collector not running.
+impl crate::App {
+    pub(crate) fn banners(&mut self, ui: &mut egui::Ui) {
+        if self.fps_missing() {
+            card(ui, |ui| {
+                if self.perm_done {
+                    ui.label(RichText::new("FPS capture allowed").strong().color(GREEN));
+                    ui.label(muted("Sign out of Windows and back in (or restart) once so it takes effect. Then FPS appears automatically."));
+                    return;
+                }
+                ui.label(RichText::new("FPS isn't recorded on this account yet").strong().color(ORANGE));
+                ui.label(muted(
+                    "Windows only lets members of the built-in \"Performance Log Users\" group read frame-time events. \
+                     Allowing it needs one admin prompt and a sign-out; RigPulse itself keeps running without admin. \
+                     Everything else (CPU, GPU, RAM, ping) is recorded either way.",
+                ));
+                let busy = self.perm_rx.is_some();
+                if ui.add_enabled(!busy, egui::Button::new(if busy { "Waiting for Windows…" } else { "Allow FPS capture" })).clicked() {
+                    self.request_fps_permission();
+                }
+            });
+        }
+        if !self.agent_running() {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(ui.available_width() - 150.0);
+                        ui.label(RichText::new("The background collector isn't running").strong().color(ORANGE));
+                        ui.label(muted("It starts with Windows and records automatically when a game opens. It uses almost nothing while idle."));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::widgets::gold_button(ui, "Install & start").clicked() {
+                            self.run_agent("--install");
+                        }
+                    });
+                });
+            });
+        }
+    }
 }

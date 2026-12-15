@@ -1770,7 +1770,6 @@ dependencies = [
  "eframe",
  "egui_plot",
  "image",
- "nvml-wrapper",
  "rigpulse-common",
  "serde_json",
  "windows 0.101.0",
@@ -1782,7 +1781,6 @@ name = "rigpulse-agent"
 version = "0.2.0"
 dependencies = [
  "ferrisetw",
- "nvml-wrapper",
  "rigpulse-common",
  "serde",
  "serde_json",
@@ -1793,6 +1791,7 @@ dependencies = [
 name = "rigpulse-common"
 version = "0.2.0"
 dependencies = [
+ "nvml-wrapper",
  "serde",
  "serde_json",
  "windows 0.101.0",

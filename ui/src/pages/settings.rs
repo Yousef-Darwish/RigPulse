@@ -97,7 +97,7 @@ impl App {
         section_title(ui, "Storage");
         card(ui, |ui| {
             if self.storage_at.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
-                if let Some(c) = &self.conn {
+                if let Some(c) = &self.store {
                     self.storage = db::storage(c);
                 }
                 self.storage_at = Some(Instant::now());
@@ -115,7 +115,7 @@ impl App {
                 ui.label(muted("(0 = no limit; oldest deleted first)"));
             });
             if ui.button("Clean up now").clicked() {
-                if let Some(c) = &self.conn {
+                if let Some(c) = &self.store {
                     let n = db::prune(c, self.cfg.keep_days, self.cfg.max_storage_mb);
                     self.toast(format!("Removed {n} old sessions"));
                     self.storage_at = None;

@@ -17,15 +17,15 @@ pub struct Pinger {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
-const INTERNET: u32 = u32::from_ne_bytes([1, 1, 1, 1]);
+pub(crate) const INTERNET: u32 = u32::from_ne_bytes([1, 1, 1, 1]);
 
-fn gateway() -> Option<u32> {
+pub(crate) fn gateway() -> Option<u32> {
     let mut row = MIB_IPFORWARDROW::default();
     let st = unsafe { GetBestRoute(INTERNET, Some(0), &mut row) };
     (st == 0 && row.dwForwardNextHop != 0).then_some(row.dwForwardNextHop)
 }
 
-fn ping_once(icmp: windows::Win32::Foundation::HANDLE, addr: u32) -> Option<f64> {
+pub(crate) fn ping_once(icmp: windows::Win32::Foundation::HANDLE, addr: u32, timeout_ms: u32) -> Option<f64> {
     let data = [0u8; 32];
     let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8];
     let n = unsafe {
@@ -37,7 +37,7 @@ fn ping_once(icmp: windows::Win32::Foundation::HANDLE, addr: u32) -> Option<f64>
             None,
             reply.as_mut_ptr() as *mut _,
             reply.len() as u32,
-            800,
+            timeout_ms,
         )
     };
     if n == 0 {
@@ -64,8 +64,8 @@ impl Pinger {
                         gw = gateway();
                         last_gw_lookup = Instant::now();
                     }
-                    let g = gw.and_then(|a| ping_once(icmp, a));
-                    let n = ping_once(icmp, INTERNET);
+                    let g = gw.and_then(|a| ping_once(icmp, a, 800));
+                    let n = ping_once(icmp, INTERNET, 800);
                     if let Ok(mut st) = l.lock() {
                         *st = PingState { gw: g, net: n };
                     }

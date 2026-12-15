@@ -98,7 +98,7 @@ impl SystemInfo {
     pub fn detect() -> Self {
         let mut s = SystemInfo { os: os_name(), cpu: rigpulse_common::cpu_name(), cpu_base_mhz: cpu_base_mhz(), ..Default::default() };
         cpu_cores(&mut s);
-        s.ram_gb = total_ram_gb();
+        s.ram_gb = rigpulse_common::memory().map_or(0.0, |m| m.total_gb);
         smbios(&mut s);
         s.gpus = gpus();
         s.displays = displays();
@@ -155,41 +155,43 @@ fn cpu_base_mhz() -> u32 {
     hklm("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0").and_then(|k| k.get_value::<u32, _>("~MHz").ok()).unwrap_or(0)
 }
 
-/// Cores, threads, and performance vs efficient cores (hybrid Intel CPUs report two efficiency classes).
-fn cpu_cores(s: &mut SystemInfo) {
+/// Every physical core as (efficiency class, processor group, mask of its logical processors). Hybrid CPUs report two
+/// classes; the higher one is the performance cores. Shared with the Performance page's per-core view.
+pub(crate) fn core_list() -> Vec<(u8, u16, usize)> {
     use windows::Win32::System::SystemInformation::*;
+    let mut out = Vec::new();
     unsafe {
         let mut len = 0u32;
         let _ = GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len);
         if len == 0 {
-            return;
+            return out;
         }
         let mut buf = vec![0u8; len as usize];
         if GetLogicalProcessorInformationEx(RelationProcessorCore, Some(buf.as_mut_ptr() as *mut _), &mut len).is_err() {
-            return;
+            return out;
         }
-        let mut classes = Vec::new();
         let mut off = 0usize;
         while off < len as usize {
             let info = &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
             let p = &info.Anonymous.Processor;
-            classes.push(p.EfficiencyClass);
-            s.threads += p.GroupMask[0].Mask.count_ones();
+            let gm = p.GroupMask[0];
+            out.push((p.EfficiencyClass, gm.Group, gm.Mask));
             off += info.Size as usize;
         }
-        s.cores = classes.len() as u32;
-        let top = classes.iter().copied().max().unwrap_or(0);
-        if classes.iter().any(|c| *c != top) {
-            s.p_cores = classes.iter().filter(|c| **c == top).count() as u32;
-            s.e_cores = s.cores - s.p_cores;
-        }
     }
+    out
 }
 
-fn total_ram_gb() -> f64 {
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    unsafe { GlobalMemoryStatusEx(&mut m) }.map(|_| m.ullTotalPhys as f64 / 1_073_741_824.0).unwrap_or(0.0)
+/// Cores, threads, and performance vs efficient cores.
+fn cpu_cores(s: &mut SystemInfo) {
+    let cores = core_list();
+    s.cores = cores.len() as u32;
+    s.threads = cores.iter().map(|c| c.2.count_ones()).sum();
+    let top = cores.iter().map(|c| c.0).max().unwrap_or(0);
+    if cores.iter().any(|c| c.0 != top) {
+        s.p_cores = cores.iter().filter(|c| c.0 == top).count() as u32;
+        s.e_cores = s.cores - s.p_cores;
+    }
 }
 
 // ---------- SMBIOS: PC model and memory sticks ----------
@@ -287,28 +289,14 @@ fn clean(s: String) -> String {
 // ---------- GPUs ----------
 
 fn gpus() -> Vec<Gpu> {
-    let Some(class) = hklm("SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}") else { return Vec::new() };
-    let mut out: Vec<Gpu> = Vec::new();
-    for k in class.enum_keys().flatten() {
-        let Ok(sub) = class.open_subkey(&k) else { continue };
-        let Ok(name) = sub.get_value::<String, _>("DriverDesc") else { continue };
-        if ["Virtual", "Basic Display", "Basic Render", "Remote", "Hyper-V", "Parsec", "Meta"].iter().any(|x| name.contains(x)) {
-            continue;
-        }
-        let vram = sub
-            .get_raw_value("HardwareInformation.qwMemorySize")
-            .ok()
-            .map(|v| v.bytes.iter().take(8).enumerate().fold(0u64, |a, (i, b)| a | (*b as u64) << (8 * i)))
-            .or_else(|| sub.get_value::<u32, _>("HardwareInformation.MemorySize").ok().map(u64::from))
-            .unwrap_or(0);
-        if out.iter().any(|g| g.name == name) {
-            continue;
-        }
-        out.push(Gpu { name: tidy_name(&name), vram_gb: vram as f64 / 1_073_741_824.0, driver: sub.get_value("DriverVersion").unwrap_or_default() });
-    }
+    let adapters = rigpulse_common::gpu_adapters();
     // The card RigPulse records first (the discrete one).
-    let main = rigpulse_common::gpu_name();
-    out.sort_by_key(|g| g.name != tidy_name(&main));
+    let main = tidy_name(&rigpulse_common::pick_gpu(&adapters.iter().map(|a| a.name.clone()).collect::<Vec<_>>()));
+    let mut out: Vec<Gpu> = adapters
+        .into_iter()
+        .map(|a| Gpu { name: tidy_name(&a.name), vram_gb: a.vram_bytes as f64 / 1_073_741_824.0, driver: a.driver })
+        .collect();
+    out.sort_by_key(|g| g.name != main);
     out
 }
 

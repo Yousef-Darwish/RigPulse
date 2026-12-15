@@ -11,7 +11,7 @@ pub enum Icon {
     Sessions,
     Library,
     Settings,
-    Colours,
+    AddOns,
     System,
     Performance,
 }
@@ -73,10 +73,11 @@ pub fn icon(p: &egui::Painter, r: Rect, which: Icon, c: Color32) {
             p.line_segment([at(0.5, 0.68), at(0.5, 0.84)], s);
             p.line_segment([at(0.3, 0.86), at(0.7, 0.86)], s);
         }
-        Icon::Colours => {
-            for (fx, fy) in [(0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)] {
-                p.circle_stroke(at(fx, fy), w * 0.16, s);
-            }
+        Icon::AddOns => {
+            // A plus in a rounded square.
+            p.rect_stroke(Rect::from_min_max(at(0.14, 0.14), at(0.86, 0.86)), 4.0, s, egui::StrokeKind::Middle);
+            p.line_segment([at(0.5, 0.32), at(0.5, 0.68)], s);
+            p.line_segment([at(0.32, 0.5), at(0.68, 0.5)], s);
         }
     }
 }
@@ -190,15 +191,30 @@ pub fn kv(ui: &mut Ui, k: &str, v: String) {
 }
 
 /// Component card: title, status line, ring gauge, then detail rows.
-pub fn gauge_card(ui: &mut Ui, title: &str, status: &str, v: Option<f64>, center: &str, c: Color32, rows: &[(&str, String)]) {
-    card(ui, |ui| {
-        ui.label(RichText::new(title).size(18.0).strong());
-        ui.label(muted(status));
-        ui.vertical_centered(|ui| ring(ui, 110.0, v, 100.0, center, c));
-        for (k, val) in rows {
-            kv(ui, k, val.clone());
-        }
-    });
+/// Component card (Live and Performance): title with an optional temperature dot, a status line, a ring gauge for
+/// `v` (a %), then the detail rows `rows` draws. Returns the card's response, so a page can make it clickable.
+pub fn gauge_card(ui: &mut Ui, title: &str, sub: &str, v: Option<f64>, c: Color32, dot: Option<Color32>, rows: impl FnOnce(&mut Ui)) -> egui::Response {
+    let inner = egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(12)
+        .inner_margin(16)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(18.0).family(semibold_family()));
+                if let Some(tc) = dot {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, tc);
+                    });
+                }
+            });
+            ui.add(egui::Label::new(muted(sub)).truncate());
+            ui.vertical_centered(|ui| ring(ui, 120.0, v, 100.0, &fmt_opt(v, 0, "%"), c));
+            rows(ui);
+        });
+    inner.response.interact(Sense::click())
 }
 
 const MONO: [Color32; 3] = [CELADON, CELADON_DEEP, SLATE];
@@ -265,4 +281,59 @@ pub fn monogram(ui: &mut Ui, name: &str, w: f32, h: f32, radius: egui::CornerRad
         .flat_map(|ch| ch.to_uppercase())
         .collect();
     p.text(rect.center(), Align2::CENTER_CENTER, initials, FontId::proportional(h * 0.34), c);
+}
+
+/// The "what limits you" callout used on Live and in reports. The card itself stays neutral; only the
+/// left bar and each problem's badge carry a severity colour, so separate problems stay easy to tell apart.
+pub fn limiter_card(ui: &mut egui::Ui, sm: &rigpulse_common::report::Summary, heading: &str) {
+    use rigpulse_common::report::Severity;
+    // No findings yet (too little gameplay) is neutral, not "good".
+    let accent = sm.findings.iter().map(|f| f.severity).max().map_or(SLATE, severity_color);
+    let issues: Vec<_> = sm.findings.iter().filter(|f| f.severity >= Severity::Warn).collect();
+    let count = |s: Severity, one: &str, many: &str| match issues.iter().filter(|f| f.severity == s).count() {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    let tally: Vec<String> = [count(Severity::Bad, "problem", "problems"), count(Severity::Warn, "warning", "warnings")].into_iter().flatten().collect();
+    let shown = egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(12)
+        .inner_margin(egui::Margin { left: 22, right: 16, top: 16, bottom: 16 })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(eyebrow(heading));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(muted(if tally.is_empty() { "No problems found".to_string() } else { tally.join(" · ") }));
+                });
+            });
+            ui.label(eyebrow("What limited FPS"));
+            ui.label(RichText::new(&sm.limiter).size(20.0).family(semibold_family()).color(CELADON));
+            // Problems first, each with its own badge; the top one keeps its full explanation.
+            let list: Vec<_> = if issues.is_empty() { sm.findings.iter().take(1).collect() } else { issues.into_iter().take(3).collect() };
+            for (i, f) in list.iter().enumerate() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    severity_badge(ui, f.severity);
+                    ui.label(RichText::new(&f.title).strong().color(TEXT));
+                });
+                if i == 0 {
+                    ui.label(RichText::new(&f.detail).color(MUTED));
+                }
+                if let Some(fix) = &f.fix {
+                    ui.label(RichText::new(format!("Fix: {fix}")).color(CELADON));
+                }
+            }
+        });
+    // Severity bar down the left edge, coloured by the worst problem.
+    let r = shown.response.rect;
+    ui.painter().rect_filled(egui::Rect::from_min_size(r.min + egui::vec2(8.0, 16.0), egui::vec2(4.0, r.height() - 32.0)), 2.0, accent);
+}
+
+/// A labelled number (session rows, Home's last session): a small grey label, then the value in its rating colour.
+pub fn stat(ui: &mut Ui, label: &str, value: String, c: Color32, size: f32) {
+    ui.label(muted(label));
+    ui.label(RichText::new(value).size(size).family(semibold_family()).color(c));
 }

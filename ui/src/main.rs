@@ -1,5 +1,5 @@
 //! RigPulse window. Reads what the collector writes to `<data>\sessions`; repaints about once a second at most.
-//! Layout: left sidebar (Home, Live, Sessions, Library, Settings) and one page at a time.
+//! Layout: left sidebar (Home, Live, Performance, Sessions, Library, System, Add-ons, Settings) and one page at a time.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -13,7 +13,6 @@ mod widgets;
 
 use eframe::egui::{self, RichText};
 use rigpulse_common::library::{self, Library};
-use rigpulse_common::sysmon::{SysMon, SysNow};
 use rigpulse_common::{config::Config, db, now_ms, report, Caps};
 use std::time::{Duration, Instant};
 use theme::*;
@@ -28,7 +27,7 @@ enum Tab {
     Library,
     System,
     Settings,
-    Colours,
+    AddOns,
 }
 
 struct Report {
@@ -39,10 +38,12 @@ struct Report {
     top: Vec<(String, f64, f64)>,
     /// Previous finished session of the same game, for the comparison strip.
     previous: Option<(db::Session, report::Summary)>,
+    /// "Full breakdown" rows, worked out once when the report opens (they sort every column of the session).
+    breakdown: Vec<(&'static str, Vec<(&'static str, String)>)>,
 }
 
 struct App {
-    conn: Option<db::Store>,
+    store: Option<db::Store>,
     tab: Tab,
     last_poll: Option<Instant>,
     agent: Option<(i64, String)>,
@@ -71,8 +72,8 @@ struct App {
     /// This PC's hardware (System page, rating limits); read once on a background thread at start.
     system: Option<system::SystemInfo>,
     system_rx: Option<std::sync::mpsc::Receiver<system::SystemInfo>>,
-    /// Performance page: the sampler thread runs only while `perf_active` is set (page open).
-    perf_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Live sampler mode (`monitor::OFF`, `BASIC` for Home, `FULL` for Performance), set from the open page.
+    perf_active: std::sync::Arc<std::sync::atomic::AtomicU8>,
     perf_rx: Option<std::sync::mpsc::Receiver<monitor::Snapshot>>,
     perf: Option<monitor::Snapshot>,
     proc_icons: std::collections::HashMap<String, egui::TextureHandle>,
@@ -84,9 +85,6 @@ struct App {
     caps: Option<Caps>,
     perm_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     perm_done: bool,
-    sys: Option<SysMon>,
-    sys_now: SysNow,
-    sys_at: Option<Instant>,
     show_charts: [bool; 5],
     filter_game: String,
     search: String,
@@ -95,6 +93,10 @@ struct App {
     home_bg: Option<(i64, Vec<(String, f64, f64)>)>,
     /// Game artwork textures by file path (None = failed to load; don't retry).
     art: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// Covers being decoded on a background thread: (file path, pixels or None if unreadable).
+    art_rx: Option<std::sync::mpsc::Receiver<(String, Option<egui::ColorImage>)>>,
+    /// A collector command (install / uninstall) running on a background thread: (argument, succeeded).
+    agent_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
     toast: Option<(String, Instant)>,
 }
 
@@ -103,7 +105,7 @@ impl App {
         theme::apply(&cc.egui_ctx);
         theme::fonts(&cc.egui_ctx);
         let mut app = Self {
-            conn: db::open_rw().ok(),
+            store: db::open_rw().ok(),
             tab: Tab::Home,
             last_poll: None,
             agent: None,
@@ -139,21 +141,20 @@ impl App {
             caps: Caps::load(),
             perm_rx: None,
             perm_done: false,
-            sys: None,
-            sys_now: SysNow::default(),
-            sys_at: None,
             show_charts: [true; 5],
             filter_game: String::new(),
             search: String::new(),
             lib_search: String::new(),
             home_bg: None,
             art: Default::default(),
+            art_rx: None,
+            agent_rx: None,
             toast: None,
         };
         // Check for newly installed games every time the window opens (in the background).
         app.start_scan();
         app.detect_system();
-        // `--page home|live|sessions|library|settings|report` opens straight on a page (shortcuts, testing).
+        // `--page home|live|performance|sessions|report|library|system|addons|settings` opens straight on a page.
         let args: Vec<String> = std::env::args().collect();
         if let Some(p) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
             app.tab = match p.as_str() {
@@ -161,7 +162,7 @@ impl App {
                 "sessions" | "report" => Tab::Sessions,
                 "library" => Tab::Library,
                 "settings" => Tab::Settings,
-                "colours" => Tab::Colours,
+                "addons" => Tab::AddOns,
                 "system" => Tab::System,
                 "performance" => Tab::Performance,
                 _ => Tab::Home,
@@ -186,7 +187,7 @@ impl App {
             return;
         }
         self.last_poll = Some(Instant::now());
-        let Some(c) = &self.conn else { return };
+        let Some(c) = &self.store else { return };
         self.agent = db::agent_status(c);
         // Reload every session only when one was added or removed (folder time changes), after a delete or
         // clean-up (list_at reset), or once a minute. Otherwise just refresh the newest session.
@@ -198,7 +199,13 @@ impl App {
             self.sessions_stamp = stamp;
             self.list_at = Some(Instant::now());
             self.caps = Caps::load();
-        } else if let Some(newest) = db::sessions(c, 1).ok().and_then(|v| v.into_iter().next()) {
+        } else if let Some(newest) = self
+            // Only while something is recording or the newest session is still open: otherwise nothing new can
+            // appear without the folder time changing (which triggers the full reload above).
+            .newest_may_change()
+            .then(|| db::sessions(c, 1).ok().and_then(|v| v.into_iter().next()))
+            .flatten()
+        {
             match Self::parse_summary(&newest) {
                 Some(sm) => self.summaries.insert(newest.id, sm),
                 None => self.summaries.remove(&newest.id),
@@ -235,18 +242,9 @@ impl App {
         }
     }
 
-    /// Hardware bars on Home: sampled by the window itself, once a second, only while Home is shown.
-    fn poll_sys(&mut self) {
-        if self.tab != Tab::Home || self.sys_at.map_or(false, |t| t.elapsed() < Duration::from_millis(950)) {
-            return;
-        }
-        self.sys_at = Some(Instant::now());
-        if self.sys.is_none() {
-            self.sys = SysMon::new();
-        }
-        if let Some(m) = self.sys.as_mut() {
-            self.sys_now = m.read();
-        }
+    /// True while the collector is recording or the newest session hasn't been closed yet.
+    fn newest_may_change(&self) -> bool {
+        self.agent.as_ref().is_some_and(|(_, st)| st.starts_with("recording")) || self.sessions.first().is_some_and(|s| s.end_ms.is_none())
     }
 
     fn parse_summary(s: &db::Session) -> Option<report::Summary> {
@@ -262,8 +260,8 @@ impl App {
 
     /// A session's full report: samples, summary, background apps and the previous session of the same game.
     fn load_report(&self, s: &db::Session) -> Option<Report> {
-        let c = self.conn.as_ref()?;
-        let samples = db::samples_since(c, s.id, 0).unwrap_or_default();
+        let c = self.store.as_ref()?;
+        let samples = db::samples(c, s.id).unwrap_or_default();
         let top = db::top_procs(c, s.id, 8).unwrap_or_default();
         let summary = self.summaries.get(&s.id).cloned().unwrap_or_else(|| report::summarize(&samples, None, &top));
         let previous = self
@@ -272,7 +270,8 @@ impl App {
             .filter(|o| o.game == s.game && o.start_ms < s.start_ms && o.end_ms.is_some())
             .max_by_key(|o| o.start_ms)
             .and_then(|o| self.summaries.get(&o.id).map(|sm| (o.clone(), sm.clone())));
-        Some(Report { sid: s.id, session: s.clone(), samples, summary, top, previous })
+        let breakdown = pages::breakdown_rows(&samples, &summary);
+        Some(Report { sid: s.id, session: s.clone(), samples, summary, top, previous, breakdown })
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -283,14 +282,32 @@ impl App {
         std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("rigpulse-agent.exe"))).filter(|p| p.exists())
     }
 
+    /// Runs `rigpulse-agent <arg>` on a background thread (installing stops the collector and copies files, which
+    /// would freeze the window for about a second); `poll_agent_cmd` shows the result.
     fn run_agent(&mut self, arg: &str) {
-        match Self::agent_exe() {
-            Some(p) => match std::process::Command::new(p).arg(arg).status() {
-                Ok(s) if s.success() => self.toast(if arg == "--install" { "Collector installed and started" } else { "Collector removed" }),
-                _ => self.toast("Collector command failed - see agent.log"),
-            },
-            None => self.toast("rigpulse-agent.exe not found next to rigpulse.exe"),
+        if self.agent_rx.is_some() {
+            return self.toast("The collector command is still running");
         }
+        let Some(p) = Self::agent_exe() else {
+            return self.toast("rigpulse-agent.exe not found next to rigpulse.exe");
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let arg = arg.to_string();
+        std::thread::spawn(move || {
+            let ok = std::process::Command::new(p).arg(&arg).status().is_ok_and(|s| s.success());
+            let _ = tx.send((arg, ok));
+        });
+        self.agent_rx = Some(rx);
+    }
+
+    fn poll_agent_cmd(&mut self) {
+        let Some(Ok((arg, ok))) = self.agent_rx.as_ref().map(|rx| rx.try_recv()) else { return };
+        self.agent_rx = None;
+        self.toast(match (ok, arg.as_str()) {
+            (true, "--install") => "Collector installed and started",
+            (true, _) => "Collector removed",
+            (false, _) => "Collector command failed - see agent.log",
+        });
         self.last_poll = None;
     }
 
@@ -359,26 +376,41 @@ impl App {
         }
     }
 
-    /// Loads up to two not-yet-loaded artwork files per frame, shrunk to card size (keeps GPU memory small).
-    /// Returns true if more are still waiting.
+    /// Decodes artwork on a background thread, shrunk to card size (keeps GPU memory small), and uploads each one as
+    /// it arrives. Returns true while some are still being decoded.
     fn load_art(&mut self, ctx: &egui::Context, paths: &[String]) -> bool {
-        let mut loaded = 0;
-        for p in paths.iter().filter(|p| !p.is_empty()) {
-            if self.art.contains_key(p) {
-                continue;
+        if self.art_rx.is_none() {
+            let missing: Vec<String> = paths.iter().filter(|p| !p.is_empty() && !self.art.contains_key(*p)).cloned().collect();
+            if !missing.is_empty() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    for p in missing {
+                        let img = image::open(&p).ok().map(|img| {
+                            let img = img.thumbnail(420, 630).to_rgba8();
+                            egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+                        });
+                        if tx.send((p, img)).is_err() {
+                            return;
+                        }
+                    }
+                });
+                self.art_rx = Some(rx);
             }
-            if loaded == 2 {
-                return true;
-            }
-            let tex = image::open(p).ok().map(|img| {
-                let img = img.thumbnail(420, 630).to_rgba8();
-                let size = [img.width() as usize, img.height() as usize];
-                ctx.load_texture(p.clone(), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
-            });
-            self.art.insert(p.clone(), tex);
-            loaded += 1;
         }
-        false
+        let Some(rx) = &self.art_rx else { return false };
+        loop {
+            match rx.try_recv() {
+                Ok((p, img)) => {
+                    let tex = img.map(|i| ctx.load_texture(p.clone(), i, egui::TextureOptions::LINEAR));
+                    self.art.insert(p, tex);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.art_rx = None;
+                    return false;
+                }
+            }
+        }
     }
 
     fn fps_missing(&self) -> bool {
@@ -402,7 +434,7 @@ impl App {
             (Tab::Sessions, Icon::Sessions, "Sessions"),
             (Tab::Library, Icon::Library, "Library"),
             (Tab::System, Icon::System, "System"),
-            (Tab::Colours, Icon::Colours, "Colours"),
+            (Tab::AddOns, Icon::AddOns, "Add-ons"),
         ] {
             if widgets::nav_item(ui, icon, label, self.tab == t) {
                 self.tab = t;
@@ -435,12 +467,12 @@ impl eframe::App for App {
         self.poll();
         self.poll_scan();
         self.poll_perm();
-        self.poll_sys();
+        self.poll_agent_cmd();
         self.poll_system();
         self.poll_perf(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         // Live data changes once a second; otherwise repaint rarely (input still repaints instantly).
-        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.covers_rx.is_some() || self.system_rx.is_some() || self.tab == Tab::Performance || self.perm_rx.is_some();
+        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.covers_rx.is_some() || self.agent_rx.is_some() || self.system_rx.is_some() || self.tab == Tab::Performance || self.perm_rx.is_some();
         ctx.request_repaint_after(if busy { Duration::from_secs(1) } else { Duration::from_secs(3) });
 
         egui::Panel::left("nav")
@@ -449,8 +481,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 14)))
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
-            // The Colours test page sits on white so every swatch is seen against a neutral background.
-            .frame(egui::Frame::new().fill(if self.tab == Tab::Colours { egui::Color32::WHITE } else { PANEL }).inner_margin(egui::Margin::symmetric(24, 18)))
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(24, 18)))
             .show(ui, |ui| {
                 if let Some((msg, t)) = &self.toast {
                     if t.elapsed() < Duration::from_secs(5) {
@@ -481,7 +512,7 @@ impl eframe::App for App {
                         Tab::Settings => self.settings_page(ui),
                         Tab::System => self.system_page(ui),
                         Tab::Performance => self.performance_page(ui),
-                        Tab::Colours => pages::colours::colours_page(ui),
+                        Tab::AddOns => self.addons_page(ui),
                     }
                 });
             });

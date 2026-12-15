@@ -1,7 +1,6 @@
 //! Sessions list (month groups, game filter, search, status tags) and the session report.
 
 use super::{heading, split};
-use super::live::limiter_card;
 use crate::charts::{self, ChartOpts};
 use crate::theme::*;
 use crate::system::tidy_name;
@@ -93,10 +92,10 @@ impl App {
                 ui.label(muted(format!("{}{}", fmt_dur(dur as f64 / 1000.0), via)));
                 if let Some(sm) = sm {
                     ui.columns(4, |c| {
-                        stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg));
-                        stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1));
-                        stat(&mut c[2], "Avg CPU", fmt_opt(sm.cpu_avg, 0, "%"), load_color(sm.cpu_avg));
-                        stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg));
+                        widgets::stat(&mut c[0], "Avg FPS", fmt_opt(sm.fps_avg, 0, ""), fps_color(sm.fps_avg), 20.0);
+                        widgets::stat(&mut c[1], "1% low", fmt_opt(sm.low1, 0, ""), low_color(sm.low1), 20.0);
+                        widgets::stat(&mut c[2], "Avg CPU", fmt_opt(sm.cpu_avg, 0, "%"), load_color(sm.cpu_avg), 20.0);
+                        widgets::stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg), 20.0);
                     });
                 }
                 action
@@ -166,7 +165,7 @@ impl App {
                 pc_line(r)
             )));
             ui.add_space(6.0);
-            limiter_card(ui, sm, "Session overview");
+            widgets::limiter_card(ui, sm, "Session overview");
 
             // Compared with the previous session of the same game.
             if let Some((ps, psm)) = &r.previous {
@@ -194,7 +193,8 @@ impl App {
                         });
                         ui.label(muted("Lines turn green, orange or red at the same limits as the numbers (CPU clock: orange below 75% of its peak); a chart's second line is fainter · thin red bars = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
                         charts::stack(ui, &format!("r{}", r.sid), &r.samples, t0, &show, &ChartOpts {
-                            link: "report", height: 130.0, max_points: 1500, interactive: true, markers: &sm.stutter_times, y_max: None, threshold: None,
+                            link: "report", height: 130.0, max_points: 1500, interactive: true, markers: &sm.stutter_times, y_max: None,
+                            clock_peak_mhz: sm.cpu_mhz_peak,
                         });
                     });
                 },
@@ -217,7 +217,6 @@ impl App {
                         }
                         // Grouped by kind: one card per kind with total time, then its time ranges.
                         let mut kinds: Vec<&str> = sm.events.iter().map(|e| e.title.as_str()).collect();
-                        kinds.dedup();
                         kinds.sort();
                         kinds.dedup();
                         for k in kinds {
@@ -248,8 +247,8 @@ impl App {
             card(ui, |ui| {
                 section_title(ui, "Full breakdown");
                 ui.label(muted("Low and high are the 1st and 99th percentiles of analysed seconds, so a loading screen can't distort them."));
-                for (title, items) in breakdown_rows(r) {
-                    breakdown(ui, title, CELADON, &items);
+                for (title, items) in &r.breakdown {
+                    breakdown(ui, title, CELADON, items);
                 }
             });
 
@@ -297,7 +296,7 @@ impl App {
         if back {
             self.report = None;
         }
-        if let (Some(sid), Some(c)) = (delete, &self.conn) {
+        if let (Some(sid), Some(c)) = (delete, &self.store) {
             let _ = db::delete_session(c, sid);
             self.report = None;
             self.confirm_delete = None;
@@ -306,11 +305,6 @@ impl App {
             self.toast("Session deleted");
         }
     }
-}
-
-fn stat(ui: &mut egui::Ui, label: &str, value: String, c: egui::Color32) {
-    ui.label(muted(label));
-    ui.label(RichText::new(value).size(20.0).family(semibold_family()).color(c));
 }
 
 /// "+12 FPS" style comparison; green when better.
@@ -355,9 +349,8 @@ fn pc_line(r: &Report) -> String {
 
 /// The "Full breakdown" rows per component (1st/99th percentiles, so loading screens don't show up as "min 2 FPS").
 /// Shared by the report page and the text export.
-fn breakdown_rows(r: &Report) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    let sm = &r.summary;
-    let a = report::analysed_samples(&r.samples);
+pub(crate) fn breakdown_rows(samples: &[db::Sample], sm: &report::Summary) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    let a = report::analysed_samples(samples);
     let (fps_avg, fps_lo, fps_hi) = report::stat(&a, |s| s.fps);
     let (cpu_avg, _, cpu_hi) = report::stat(&a, |s| s.cpu);
     let (thr_avg, _, thr_hi) = report::stat(&a, |s| s.game_thread);
@@ -427,7 +420,7 @@ fn report_text(r: &Report) -> String {
     let _ = writeln!(t, "  Internet ping typ. / 99th: {} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"));
 
     let _ = writeln!(t, "\nFull breakdown (low and high are the 1st and 99th percentiles of analysed seconds)");
-    for (title, items) in breakdown_rows(r) {
+    for (title, items) in &r.breakdown {
         let _ = writeln!(t, "  {title}");
         for (k, v) in items {
             let _ = writeln!(t, "    {k}: {v}");

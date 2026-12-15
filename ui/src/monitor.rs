@@ -1,17 +1,17 @@
 //! Live system view for the Performance page: CPU (total, every core, clock, temperature), GPU (load, temperature,
 //! VRAM), RAM (in use, cached), and every running program grouped into Apps and Background with its CPU and memory.
-//! Runs on its own thread, once a second, only while the Performance page is open. Read-only Windows counters and
+//! Runs on its own thread, once a second, only while the Performance page (everything) or Home (CPU, GPU and RAM
+//! only) is open. Read-only Windows counters and
 //! process times; no admin rights or drivers.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
-use windows::Win32::System::Performance::*;
+use std::time::Duration;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use rigpulse_common::pdh::{self, Counter, Query};
 
 #[derive(Clone, Default)]
 pub struct Core {
@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub gpu_ghz: Option<f64>,
     pub vram_used_gb: Option<f64>,
     pub vram_total_gb: Option<f64>,
+    /// Memory in use, % (as Task Manager shows it).
+    pub ram_pct: Option<f64>,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,
     pub ram_cached_gb: Option<f64>,
@@ -56,8 +58,14 @@ pub struct Snapshot {
     pub icons: Vec<(String, usize, Vec<u8>)>,
 }
 
-/// Starts the sampler thread. Snapshots arrive about once a second while `active` is true.
-pub fn start(active: Arc<AtomicBool>) -> Receiver<Snapshot> {
+/// What the sampler reads: nothing, the basics for Home's bars (CPU, GPU, RAM), or everything for Performance
+/// (programs and their icons too).
+pub const OFF: u8 = 0;
+pub const BASIC: u8 = 1;
+pub const FULL: u8 = 2;
+
+/// Starts the sampler thread. Snapshots arrive about once a second while `mode` isn't `OFF`.
+pub fn start(mode: Arc<AtomicU8>) -> Receiver<Snapshot> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         // The shell needs COM on this thread to hand out exe icons.
@@ -66,26 +74,29 @@ pub fn start(active: Arc<AtomicBool>) -> Receiver<Snapshot> {
         }
         let mut m: Option<Sampler> = None;
         loop {
-            if active.load(Ordering::Relaxed) {
-                let s = m.get_or_insert_with(Sampler::new);
-                if tx.send(s.sample()).is_err() {
-                    return; // window closed
-                }
-                std::thread::sleep(Duration::from_millis(1000));
-            } else {
+            let mode = mode.load(Ordering::Relaxed);
+            if mode == OFF {
                 // Page closed: drop counters and process handles, then idle.
                 m = None;
                 std::thread::sleep(Duration::from_millis(300));
+                continue;
             }
+            if m.is_none() {
+                m = Sampler::new();
+            }
+            if let Some(s) = m.as_mut() {
+                if tx.send(s.sample(mode == FULL)).is_err() {
+                    return; // window closed
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1000));
         }
     });
     rx
 }
 
-struct Counter(PDH_HCOUNTER);
-
 struct Sampler {
-    query: PDH_HQUERY,
+    query: Query,
     cpu: Option<Counter>,
     cpu_perf: Option<Counter>,
     cpu_freq: Option<Counter>,
@@ -96,59 +107,25 @@ struct Sampler {
     gpu_mem: Option<Counter>,
     thermal: Option<Counter>,
     cached: Vec<Counter>,
-    nvml: Option<nvml_wrapper::Nvml>,
+    nvml: Option<rigpulse_common::nvidia::Nvidia>,
     kinds: HashMap<(u16, u32), &'static str>,
     procs: Procs,
     icons_sent: HashSet<String>,
 }
 
-fn add(q: PDH_HQUERY, path: &str) -> Option<Counter> {
-    let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut c = PDH_HCOUNTER::default();
-    (unsafe { PdhAddEnglishCounterW(q, PCWSTR(w.as_ptr()), 0, &mut c) } == 0).then_some(Counter(c))
-}
-
-const FMT: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000); // PDH_FMT_NOCAP100
-
-fn one(c: &Option<Counter>) -> Option<f64> {
-    let c = c.as_ref()?;
-    let mut v = PDH_FMT_COUNTERVALUE::default();
-    (unsafe { PdhGetFormattedCounterValue(c.0, FMT, None, &mut v) } == 0 && v.CStatus == 0).then_some(unsafe { v.Anonymous.doubleValue })
-}
-
-fn many(c: &Option<Counter>) -> Vec<(String, f64)> {
-    let Some(c) = c else { return Vec::new() };
-    let (mut size, mut count) = (0u32, 0u32);
-    unsafe { PdhGetFormattedCounterArrayW(c.0, FMT, &mut size, &mut count, None) };
-    if size == 0 {
-        return Vec::new();
-    }
-    let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-    let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-    if unsafe { PdhGetFormattedCounterArrayW(c.0, FMT, &mut size, &mut count, Some(items)) } != 0 {
-        return Vec::new();
-    }
-    unsafe { std::slice::from_raw_parts(items, count as usize) }
-        .iter()
-        .filter(|it| it.FmtValue.CStatus == 0)
-        .map(|it| (unsafe { it.szName.to_string() }.unwrap_or_default(), unsafe { it.FmtValue.Anonymous.doubleValue }))
-        .collect()
-}
-
 impl Sampler {
-    fn new() -> Self {
-        let mut q = PDH_HQUERY::default();
-        unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) };
+    fn new() -> Option<Self> {
+        let q = Query::open()?;
         let s = Sampler {
-            cpu: add(q, r"\Processor Information(_Total)\% Processor Utility"),
-            cpu_perf: add(q, r"\Processor Information(_Total)\% Processor Performance"),
-            cpu_freq: add(q, r"\Processor Information(_Total)\Processor Frequency"),
-            core_load: add(q, r"\Processor Information(*)\% Processor Utility"),
-            core_perf: add(q, r"\Processor Information(*)\% Processor Performance"),
-            core_freq: add(q, r"\Processor Information(*)\Processor Frequency"),
-            gpu3d: add(q, r"\GPU Engine(*engtype_3D)\Utilization Percentage"),
-            gpu_mem: add(q, r"\GPU Adapter Memory(*)\Dedicated Usage"),
-            thermal: add(q, r"\Thermal Zone Information(*)\High Precision Temperature"),
+            cpu: q.add(r"\Processor Information(_Total)\% Processor Utility"),
+            cpu_perf: q.add(r"\Processor Information(_Total)\% Processor Performance"),
+            cpu_freq: q.add(r"\Processor Information(_Total)\Processor Frequency"),
+            core_load: q.add(r"\Processor Information(*)\% Processor Utility"),
+            core_perf: q.add(r"\Processor Information(*)\% Processor Performance"),
+            core_freq: q.add(r"\Processor Information(*)\Processor Frequency"),
+            gpu3d: q.add(r"\GPU Engine(*engtype_3D)\Utilization Percentage"),
+            gpu_mem: q.add(r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            thermal: q.add(r"\Thermal Zone Information(*)\High Precision Temperature"),
             cached: [
                 r"\Memory\Standby Cache Reserve Bytes",
                 r"\Memory\Standby Cache Normal Priority Bytes",
@@ -156,32 +133,32 @@ impl Sampler {
                 r"\Memory\Modified Page List Bytes",
             ]
             .iter()
-            .filter_map(|p| add(q, p))
+            .filter_map(|p| q.add(p))
             .collect(),
             query: q,
-            nvml: nvml_wrapper::Nvml::init().ok().filter(|n| n.device_by_index(0).is_ok()),
+            nvml: rigpulse_common::nvidia::Nvidia::open(),
             kinds: core_kinds(),
             procs: Procs::default(),
             icons_sent: HashSet::new(),
         };
-        unsafe { PdhCollectQueryData(q) };
-        s
+        s.query.collect();
+        Some(s)
     }
 
-    fn sample(&mut self) -> Snapshot {
-        unsafe { PdhCollectQueryData(self.query) };
+    fn sample(&mut self, with_programs: bool) -> Snapshot {
+        self.query.collect();
         let gb = (1u64 << 30) as f64;
-        let mut s = Snapshot { cpu: one(&self.cpu).map(|v| v.min(100.0)), ..Default::default() };
-        if let (Some(perf), Some(mhz)) = (one(&self.cpu_perf), one(&self.cpu_freq)) {
+        let mut s = Snapshot { cpu: pdh::one(self.cpu).map(|v| v.min(100.0)), ..Default::default() };
+        if let (Some(perf), Some(mhz)) = (pdh::one(self.cpu_perf), pdh::one(self.cpu_freq)) {
             s.cpu_ghz = Some(perf / 100.0 * mhz / 1000.0);
         }
         // Thermal zones report tenths of a kelvin; the hottest zone is the CPU on most laptops and desktops.
-        s.cpu_temp = many(&self.thermal).into_iter().map(|(_, v)| v / 10.0 - 273.15).filter(|t| (1.0..130.0).contains(t)).reduce(f64::max);
+        s.cpu_temp = pdh::many(self.thermal).into_iter().map(|(_, v)| v / 10.0 - 273.15).filter(|t| (1.0..130.0).contains(t)).reduce(f64::max);
 
         // Every logical processor: "0,5" = group 0, number 5.
-        let perf: HashMap<String, f64> = many(&self.core_perf).into_iter().collect();
-        let freq: HashMap<String, f64> = many(&self.core_freq).into_iter().collect();
-        let mut cores: Vec<((u16, u32), Core)> = many(&self.core_load)
+        let perf: HashMap<String, f64> = pdh::many(self.core_perf).into_iter().collect();
+        let freq: HashMap<String, f64> = pdh::many(self.core_freq).into_iter().collect();
+        let mut cores: Vec<((u16, u32), Core)> = pdh::many(self.core_load)
             .into_iter()
             .filter(|(n, _)| !n.contains("_Total"))
             .filter_map(|(n, load)| {
@@ -202,40 +179,33 @@ impl Sampler {
             .collect();
 
         // GPU: NVIDIA's own readings when present, else Windows' vendor-neutral counters.
-        if let Some(d) = self.nvml.as_ref().and_then(|n| n.device_by_index(0).ok()) {
-            use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor, TemperatureThreshold};
-            if let Ok(u) = d.utilization_rates() {
-                s.gpu = Some(u.gpu as f64);
-                s.gpu_mem_load = Some(u.memory as f64);
-            }
-            s.gpu_temp = d.temperature(TemperatureSensor::Gpu).ok().map(|t| t as f64);
-            s.gpu_slowdown = d.temperature_threshold(TemperatureThreshold::Slowdown).ok().map(|t| t as f64);
-            s.gpu_ghz = d.clock_info(Clock::Graphics).ok().map(|m| m as f64 / 1000.0);
-            if let Ok(m) = d.memory_info() {
-                s.vram_used_gb = Some(m.used as f64 / gb);
-                s.vram_total_gb = Some(m.total as f64 / gb);
-            }
+        if let Some(r) = self.nvml.as_ref().map(|n| n.read()) {
+            s.gpu = r.util;
+            s.gpu_mem_load = r.mem_util;
+            s.gpu_temp = r.temp;
+            s.gpu_slowdown = r.slowdown;
+            s.gpu_ghz = r.mhz.map(|m| m / 1000.0);
+            s.vram_used_gb = r.vram_used_gb;
+            s.vram_total_gb = r.vram_total_gb;
         } else {
-            let mut per: HashMap<String, f64> = HashMap::new();
-            for (n, v) in many(&self.gpu3d) {
-                let key = n.split_once("luid_").map(|(_, k)| k.chars().take(21).collect()).unwrap_or(n);
-                *per.entry(key).or_default() += v;
-            }
-            s.gpu = per.into_values().reduce(f64::max).map(|v| v.min(100.0));
-            s.vram_used_gb = many(&self.gpu_mem).into_iter().map(|(_, v)| v / gb).reduce(f64::max);
+            s.gpu = pdh::gpu_busiest(pdh::many(self.gpu3d));
+            s.vram_used_gb = pdh::many(self.gpu_mem).into_iter().map(|(_, v)| v / gb).reduce(f64::max);
         }
 
-        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
-            s.ram_total_gb = m.ullTotalPhys as f64 / gb;
-            s.ram_used_gb = (m.ullTotalPhys - m.ullAvailPhys) as f64 / gb;
+        if let Some(m) = rigpulse_common::memory() {
+            s.ram_pct = Some(m.load_pct);
+            s.ram_total_gb = m.total_gb;
+            s.ram_used_gb = m.used_gb;
         }
-        let cached: Vec<f64> = self.cached.iter().filter_map(|c| one(&Some(Counter(c.0)))).collect();
+        let cached: Vec<f64> = self.cached.iter().filter_map(|c| pdh::one(Some(*c))).collect();
         if !cached.is_empty() {
             s.ram_cached_gb = Some(cached.iter().sum::<f64>() / gb);
         }
 
+        if !with_programs {
+            self.procs = Procs::default(); // close the process handles while only Home's bars are needed
+            return s;
+        }
         let (apps, background) = self.procs.sample();
         for g in apps.iter().chain(background.iter()) {
             if !g.path.is_empty() && self.icons_sent.insert(g.path.clone()) {
@@ -250,41 +220,18 @@ impl Sampler {
     }
 }
 
-impl Drop for Sampler {
-    fn drop(&mut self) {
-        unsafe { PdhCloseQuery(self.query) };
-    }
-}
-
 /// (group, number) of each logical processor -> "P" or "E" on hybrid CPUs.
 fn core_kinds() -> HashMap<(u16, u32), &'static str> {
-    use windows::Win32::System::SystemInformation::*;
+    let cores = crate::system::core_list();
+    let top = cores.iter().map(|c| c.0).max().unwrap_or(0);
     let mut out = HashMap::new();
-    unsafe {
-        let mut len = 0u32;
-        let _ = GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len);
-        let mut buf = vec![0u8; len as usize];
-        if len == 0 || GetLogicalProcessorInformationEx(RelationProcessorCore, Some(buf.as_mut_ptr() as *mut _), &mut len).is_err() {
-            return out;
-        }
-        let mut cores = Vec::new();
-        let mut off = 0usize;
-        while off < len as usize {
-            let info = &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
-            let p = &info.Anonymous.Processor;
-            let gm = p.GroupMask[0];
-            cores.push((p.EfficiencyClass, gm.Group, gm.Mask));
-            off += info.Size as usize;
-        }
-        let top = cores.iter().map(|c| c.0).max().unwrap_or(0);
-        if cores.iter().all(|c| c.0 == top) {
-            return out; // one kind of core
-        }
-        for (class, group, mask) in cores {
-            for bit in 0..usize::BITS {
-                if mask & (1 << bit) != 0 {
-                    out.insert((group, bit), if class == top { "P" } else { "E" });
-                }
+    if cores.iter().all(|c| c.0 == top) {
+        return out; // one kind of core
+    }
+    for (class, group, mask) in cores {
+        for bit in 0..usize::BITS {
+            if mask & (1 << bit) != 0 {
+                out.insert((group, bit), if class == top { "P" } else { "E" });
             }
         }
     }
@@ -293,111 +240,33 @@ fn core_kinds() -> HashMap<(u16, u32), &'static str> {
 
 // ---------- Processes ----------
 
+/// Programs for the Performance page: the shared process table (handles kept open between samples), grouped by exe.
 #[derive(Default)]
 struct Procs {
-    /// pid -> (handle, last CPU time in 100 ns, exe path)
-    open: HashMap<u32, (HANDLE, u64, String)>,
-    last: Option<Instant>,
-}
-
-unsafe impl Send for Procs {}
-
-impl Drop for Procs {
-    fn drop(&mut self) {
-        for (h, _, _) in self.open.values() {
-            unsafe {
-                let _ = CloseHandle(*h);
-            }
-        }
-    }
+    table: rigpulse_common::procs::ProcTable,
 }
 
 impl Procs {
     /// Groups every process by exe name. A group is an App when any of its processes owns a visible window.
     fn sample(&mut self) -> (Vec<Group>, Vec<Group>) {
-        use windows::Win32::System::Diagnostics::ToolHelp::*;
-        use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-        use windows::Win32::System::Threading::*;
-        let now = Instant::now();
-        let elapsed = self.last.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-        self.last = Some(now);
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
         let windowed = windowed_pids();
-
-        let mut seen = HashSet::new();
         let mut groups: HashMap<String, (Group, bool)> = HashMap::new();
-        unsafe {
-            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return (Vec::new(), Vec::new()) };
-            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-            let mut ok = Process32FirstW(snap, &mut e).is_ok();
-            while ok {
-                let pid = e.th32ProcessID;
-                let name = String::from_utf16_lossy(&e.szExeFile[..e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0)]);
-                ok = Process32NextW(snap, &mut e).is_ok();
-                if pid == 0 {
-                    continue; // System Idle Process
-                }
-                seen.insert(pid);
-                if let std::collections::hash_map::Entry::Vacant(slot) = self.open.entry(pid) {
-                    if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                        let mut buf = [0u16; 520];
-                        let mut n = buf.len() as u32;
-                        let path = if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
-                            String::from_utf16_lossy(&buf[..n as usize])
-                        } else {
-                            String::new()
-                        };
-                        slot.insert((h, u64::MAX, path));
-                    }
-                }
-                let (mut cpu, mut mem, mut path) = (0.0, 0.0, String::new());
-                if let Some((h, last_t, p)) = self.open.get_mut(&pid) {
-                    let (mut c, mut x, mut k, mut u) = Default::default();
-                    if GetProcessTimes(*h, &mut c, &mut x, &mut k, &mut u).is_ok() {
-                        let t = ft(k) + ft(u);
-                        if *last_t != u64::MAX && elapsed > 0.0 && t >= *last_t {
-                            cpu = (t - *last_t) as f64 / 1e7 / elapsed / cpus * 100.0;
-                        }
-                        *last_t = t;
-                    }
-                    let mut pm = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
-                    if GetProcessMemoryInfo(*h, &mut pm, pm.cb).is_ok() {
-                        mem = pm.WorkingSetSize as f64 / (1u64 << 30) as f64;
-                    }
-                    path = p.clone();
-                }
-                let key = name.to_lowercase();
-                let entry = groups.entry(key).or_insert_with(|| (Group { name: name.clone(), ..Default::default() }, false));
-                entry.0.count += 1;
-                entry.0.cpu += cpu;
-                entry.0.mem_gb += mem;
-                if entry.0.path.is_empty() {
-                    entry.0.path = path;
-                }
-                entry.1 |= windowed.contains(&pid);
+        for p in self.table.sample(true) {
+            let entry = groups.entry(p.exe.to_lowercase()).or_insert_with(|| (Group { name: p.exe.clone(), ..Default::default() }, false));
+            entry.0.count += 1;
+            entry.0.cpu += p.cpu;
+            entry.0.mem_gb += p.mem_gb;
+            if entry.0.path.is_empty() {
+                entry.0.path = p.path;
             }
-            let _ = CloseHandle(snap);
+            entry.1 |= windowed.contains(&p.pid);
         }
-        // Forget processes that have ended.
-        self.open.retain(|pid, (h, _, _)| {
-            let keep = seen.contains(pid);
-            if !keep {
-                unsafe {
-                    let _ = CloseHandle(*h);
-                }
-            }
-            keep
-        });
         let (mut apps, mut bg): (Vec<_>, Vec<_>) = groups.into_values().partition(|(_, app)| *app);
         let sort = |v: &mut Vec<(Group, bool)>| v.sort_by(|a, b| b.0.cpu.total_cmp(&a.0.cpu).then(b.0.mem_gb.total_cmp(&a.0.mem_gb)));
         sort(&mut apps);
         sort(&mut bg);
         (apps.into_iter().map(|g| g.0).collect(), bg.into_iter().map(|g| g.0).collect())
     }
-}
-
-fn ft(f: windows::Win32::Foundation::FILETIME) -> u64 {
-    ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
 }
 
 /// Processes that own a window you can see on the taskbar (visible, titled, not owned, not cloaked).
@@ -481,3 +350,21 @@ fn exe_icon(path: &str) -> Option<(usize, Vec<u8>)> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_mode_reads_cpu_and_ram_without_programs() {
+        let mode = Arc::new(AtomicU8::new(BASIC));
+        let rx = start(mode.clone());
+        let s = rx.recv_timeout(Duration::from_secs(10)).expect("a snapshot in Home mode");
+        assert!(s.ram_total_gb > 0.0 && s.ram_pct.is_some(), "RAM read");
+        assert!(s.apps.is_empty() && s.background.is_empty(), "no programs in Home mode");
+        // Performance mode adds the programs.
+        mode.store(FULL, Ordering::Relaxed);
+        let with_programs = (0..5).find_map(|_| rx.recv_timeout(Duration::from_secs(5)).ok().filter(|s| !s.background.is_empty()));
+        assert!(with_programs.is_some(), "programs in Performance mode");
+    }
+}

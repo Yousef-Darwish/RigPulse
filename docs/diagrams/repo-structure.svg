@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1025.6537499999997 440.1" width="1025.6537499999997" height="440.1" style="--bg:#0B1325;--fg:#E6F0EB;--line:#9EAFBD;--accent:#A9CDBE;--muted:#9EAFBD;--surface:#182231;--border:#273441;background:var(--bg)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1014.7239999999997 445" width="1014.7239999999997" height="445" style="--bg:#0B1325;--fg:#E6F0EB;--line:#9EAFBD;--accent:#A9CDBE;--muted:#9EAFBD;--surface:#182231;--border:#273441;background:var(--bg)">
 <style>
   text { font-family: 'Segoe UI, Inter, sans-serif', system-ui, sans-serif; }
   svg {
@@ -25,63 +25,65 @@
     <polygon points="8 0, 0 2.5, 8 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
   </marker>
 </defs>
-<polyline class="edge" data-from="root" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="440.62616666666656,76.9 440.62616666666656,94.9 146.87841666666668,94.9 146.87841666666668,329.40000000000003" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="root" data-to="agent" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="440.62616666666656,76.9 440.62616666666656,94.9 154.63649999999996,94.9 154.63649999999996,112.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="root" data-to="ui" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="440.62616666666656,76.9 440.62616666666656,94.9 412.2612499999999,94.9 412.2612499999999,112.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="root" data-to="docs" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="440.62616666666656,76.9 440.62616666666656,94.9 666.0547499999998,94.9 666.0547499999998,173.8" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="root" data-to="gh" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="440.62616666666656,76.9 440.62616666666656,94.9 897.9887499999998,94.9 897.9887499999998,112.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="ui" data-to="pages" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="357.49899999999997,183.60000000000002 357.49899999999997,223.60000000000002 271.6771666666666,223.60000000000002 271.6771666666666,243.60000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="ui" data-to="fonts" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="412.26124999999996,183.60000000000002 412.26124999999996,239.60000000000002 440.6261666666666,239.60000000000002 440.6261666666666,243.60000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="agent" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="uses" points="154.63649999999996,183.60000000000002 154.63649999999996,317.40000000000003 146.87841666666668,317.40000000000003 146.87841666666668,329.40000000000003" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
-<polyline class="edge" data-from="ui" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="uses" points="467.0234999999999,183.60000000000002 467.0234999999999,239.60000000000002 557.8056666666666,239.60000000000002 557.8056666666666,317.40000000000003 189.2289166666667,317.40000000000003 189.2289166666667,329.40000000000003" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="root" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="431.3636666666665,76.9 431.3636666666665,96.12500000000001 146.87841666666665,96.12500000000001 146.87841666666665,334.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="root" data-to="agent" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="431.3636666666665,76.9 431.3636666666665,96.12500000000001 145.37399999999997,96.12500000000001 145.37399999999997,115.35000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="root" data-to="ui" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="431.3636666666665,76.9 431.3636666666665,96.12500000000001 398.36749999999995,96.12500000000001 398.36749999999995,115.35000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="root" data-to="docs" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="431.3636666666665,76.9 431.3636666666665,96.12500000000001 653.6429999999998,96.12500000000001 653.6429999999998,161.8" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="root" data-to="gh" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="431.3636666666665,76.9 431.3636666666665,96.12500000000001 887.0589999999997,96.12500000000001 887.0589999999997,115.35000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="ui" data-to="pages" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="343.6052499999999,186.05 343.6052499999999,228.5 262.41466666666656,228.5 262.41466666666656,248.5" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="ui" data-to="fonts" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="398.3674999999999,186.05 398.3674999999999,244.5 431.3636666666666,244.5 431.3636666666666,248.5" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="agent" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="uses" points="145.37399999999997,202.95000000000002 145.37399999999997,322.3 146.87841666666668,322.3 146.87841666666668,334.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="ui" data-to="common" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="uses" points="453.12974999999983,186.05 453.12974999999983,244.5 548.5431666666666,244.5 548.5431666666666,322.3 189.22891666666663,322.3 189.22891666666663,334.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
 <g class="edge-label" data-from="agent" data-to="common" data-label="uses">
-  <rect x="133.63649999999996" y="264.1" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
-  <text x="154.34149999999994" y="279.25" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">uses</text>
+  <rect x="124.37399999999995" y="269" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="145.07899999999995" y="284.15" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">uses</text>
 </g>
 <g class="edge-label" data-from="ui" data-to="common" data-label="uses">
-  <rect x="536.8056666666666" y="280.1" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
-  <text x="557.5106666666667" y="295.25" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">uses</text>
+  <rect x="527.5431666666666" y="285" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="548.2481666666666" y="300.15" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">uses</text>
 </g>
 <g class="node" data-id="root" data-label="RigPulse repository" data-shape="rectangle">
-  <rect x="360.74166666666656" y="40" width="159.769" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="440.62616666666656" y="58.45" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">RigPulse repository</text>
+  <rect x="351.4791666666665" y="40" width="159.769" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="431.3636666666665" y="58.45" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">RigPulse repository</text>
 </g>
 <g class="node" data-id="common" data-label="common/
 data files, settings,
 library scan, analysis" data-shape="rectangle">
-  <rect x="62.177416666666694" y="329.40000000000003" width="169.402" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="146.87841666666668" y="364.75000000000006" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="146.87841666666668" dy="-12.350000000000001">common/</tspan><tspan x="146.87841666666668" dy="16.900000000000002">data files, settings,</tspan><tspan x="146.87841666666668" dy="16.900000000000002">library scan, analysis</tspan></text>
+  <rect x="62.177416666666666" y="334.3" width="169.402" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="146.87841666666665" y="369.65000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="146.87841666666665" dy="-12.350000000000001">common/</tspan><tspan x="146.87841666666665" dy="16.900000000000002">data files, settings,</tspan><tspan x="146.87841666666665" dy="16.900000000000002">library scan, analysis</tspan></text>
 </g>
 <g class="node" data-id="agent" data-label="agent/
 collector: game detection,
-sensors, frames, ping, install" data-shape="rectangle">
-  <rect x="51.04" y="112.9" width="207.19299999999993" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="154.63649999999996" y="148.25" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="154.63649999999996" dy="-12.350000000000001">agent/</tspan><tspan x="154.63649999999996" dy="16.900000000000002">collector: game detection,</tspan><tspan x="154.63649999999996" dy="16.900000000000002">sensors, frames, ping, install</tspan></text>
+sensors, frames, ping,
+install, Wi-Fi reset" data-shape="rectangle">
+  <rect x="51.04" y="115.35000000000002" width="188.66799999999995" height="87.60000000000001" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="145.37399999999997" y="159.15000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="145.37399999999997" dy="-20.8">agent/</tspan><tspan x="145.37399999999997" dy="16.900000000000002">collector: game detection,</tspan><tspan x="145.37399999999997" dy="16.900000000000002">sensors, frames, ping,</tspan><tspan x="145.37399999999997" dy="16.900000000000002">install, Wi-Fi reset</tspan></text>
 </g>
 <g class="node" data-id="ui" data-label="ui/
 window: pages, theme, widgets,
 charts, monitor, system" data-shape="rectangle">
-  <rect x="302.73675" y="112.9" width="219.04899999999992" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="412.2612499999999" y="148.25" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="412.2612499999999" dy="-12.350000000000001">ui/</tspan><tspan x="412.2612499999999" dy="16.900000000000002">window: pages, theme, widgets,</tspan><tspan x="412.2612499999999" dy="16.900000000000002">charts, monitor, system</tspan></text>
+  <rect x="288.84299999999996" y="115.35000000000002" width="219.04899999999992" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="398.36749999999995" y="150.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="398.36749999999995" dy="-12.350000000000001">ui/</tspan><tspan x="398.36749999999995" dy="16.900000000000002">window: pages, theme, widgets,</tspan><tspan x="398.36749999999995" dy="16.900000000000002">charts, monitor, system</tspan></text>
 </g>
 <g class="node" data-id="docs" data-label="docs/
-INSTALL.md, DATA_FORMAT.md" data-shape="rectangle">
-  <rect x="545.7857499999999" y="173.8" width="240.5379999999999" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="666.0547499999998" y="200.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="666.0547499999998" dy="-3.9000000000000012">docs/</tspan><tspan x="666.0547499999998" dy="16.900000000000002">INSTALL.md, DATA_FORMAT.md</tspan></text>
+INSTALL.md, DATA_FORMAT.md,
+diagrams/" data-shape="rectangle">
+  <rect x="531.8919999999998" y="161.8" width="243.5019999999999" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="653.6429999999998" y="197.15" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="653.6429999999998" dy="-12.350000000000001">docs/</tspan><tspan x="653.6429999999998" dy="16.900000000000002">INSTALL.md, DATA_FORMAT.md,</tspan><tspan x="653.6429999999998" dy="16.900000000000002">diagrams/</tspan></text>
 </g>
 <g class="node" data-id="gh" data-label=".github/
 README screenshots" data-shape="rectangle">
-  <rect x="810.3237499999998" y="112.9" width="175.32999999999998" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="897.9887499999998" y="139.8" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="897.9887499999998" dy="-3.9000000000000012">.github/</tspan><tspan x="897.9887499999998" dy="16.900000000000002">README screenshots</tspan></text>
+  <rect x="799.3939999999998" y="115.35000000000002" width="175.32999999999998" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="887.0589999999997" y="142.25000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="887.0589999999997" dy="-3.9000000000000012">.github/</tspan><tspan x="887.0589999999997" dy="16.900000000000002">README screenshots</tspan></text>
 </g>
 <g class="node" data-id="pages" data-label="ui/src/pages/
 one file per page" data-shape="rectangle">
-  <rect x="202.90766666666661" y="243.60000000000002" width="137.539" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="271.6771666666666" y="270.5" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="271.6771666666666" dy="-3.9000000000000012">ui/src/pages/</tspan><tspan x="271.6771666666666" dy="16.900000000000002">one file per page</tspan></text>
+  <rect x="193.64516666666657" y="248.5" width="137.539" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="262.41466666666656" y="275.4" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="262.41466666666656" dy="-3.9000000000000012">ui/src/pages/</tspan><tspan x="262.41466666666656" dy="16.900000000000002">one file per page</tspan></text>
 </g>
 <g class="node" data-id="fonts" data-label="ui/assets/fonts/
 Inter + OFL licence" data-shape="rectangle">
-  <rect x="364.4466666666666" y="243.60000000000002" width="152.359" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
-  <text x="440.6261666666666" y="270.5" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="440.6261666666666" dy="-3.9000000000000012">ui/assets/fonts/</tspan><tspan x="440.6261666666666" dy="16.900000000000002">Inter + OFL licence</tspan></text>
+  <rect x="355.18416666666656" y="248.5" width="152.359" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="431.3636666666666" y="275.4" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="431.3636666666666" dy="-3.9000000000000012">ui/assets/fonts/</tspan><tspan x="431.3636666666666" dy="16.900000000000002">Inter + OFL licence</tspan></text>
 </g>
 </svg>

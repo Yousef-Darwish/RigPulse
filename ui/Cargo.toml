@@ -30,8 +30,6 @@ windows = { workspace = true, features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
 ] }
-# Performance page: NVIDIA GPU temperature, clocks and VRAM (loads nvml.dll at run time; other GPUs use Windows counters).
-nvml-wrapper = "0.13"
 winreg = "0.56"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 egui_plot = "0.39"

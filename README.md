@@ -29,13 +29,14 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 - **Automatic game detection:** finds installed games from Steam, Riot, Epic, EA, Ubisoft, Battle.net, GOG and Xbox, and starts recording when one opens a window. Extra games can be added by exe name.
 - **Real frame times:** FPS, 1% and 0.1% lows and stutters from DXGI present events (the same source PresentMon uses).
 - **Plain-language verdict:** every session gets a "what limited FPS" headline (CPU, GPU, power limit, heat, RAM or network) with a fix for each problem.
-- **Session reports:** stacked charts on one time line, statistics, comparison with your previous session of the same game, an alert history and the busiest background apps.
+- **Session reports:** stacked charts on one time line, statistics, comparison with your previous session of the same game, an alert history and the busiest background apps. Chart lines turn green, orange or red at the same limits as the numbers. **Copy** and **Download** save the whole report as text, for example to share or to give to an AI.
 - **Live Performance page:** CPU, GPU and RAM cards with load, temperature, clocks, VRAM and cached memory; every CPU core with performance/efficient labels and a single-core bottleneck check; programs split into Apps and Background, sorted by CPU or memory.
 - **System page:** your exact hardware: PC model, CPU cores, RAM sticks and speed, GPUs, screens and refresh rates, mice, keyboards, controllers, drives, Wi-Fi band and signal, and power source, with tips such as "screen set below its highest refresh rate".
 - **Ratings that fit your PC:** green, orange and red are worked out from your hardware. FPS is rated against your screen's refresh rate and RAM by the gigabytes left free, so 120 FPS counts as great on a 60 Hz screen but short of smooth on 240 Hz.
 - **Game library:** your games as cover cards with play counts and a per-game *Record* switch. Covers come from the launchers' own files, or are downloaded once if a launcher keeps none.
 - **Game-time actions:** optionally closes chosen apps (such as OneDrive) while a game runs and reopens them afterwards. Apps with a window are asked to close politely and are left alone if they don't.
-- **Small footprint:** the idle collector checks for a game every 2 seconds and uses about 7 MB of memory. The Performance page only samples while it's open.
+- **Optional add-ons:** off until you turn them on. Wi-Fi auto-reset turns Wi-Fi off and on again (like the Wi-Fi switch in Windows Settings) when neither your router nor the internet has answered for 1.5 seconds, even if Windows still shows Wi-Fi as connected.
+- **Small footprint:** the idle collector checks for a game every 2 seconds and uses about 7 MB of memory. The window's live readings run only while Home (CPU, GPU and RAM) or the Performance page (everything) is open.
 
 ## Documentation
 
@@ -77,8 +78,8 @@ The two programs never talk directly: the collector writes files and the window 
 ### Build
 
 ```powershell
-git clone https://github.com/<your-account>/rigpulse.git
-cd rigpulse
+git clone https://github.com/Yousef-Darwish/RigPulse.git
+cd RigPulse
 cargo build --release
 ```
 
@@ -116,6 +117,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | `keep_days` | `90` | Delete sessions older than this (0 = keep forever) |
 | `max_storage_mb` | `500` | Delete the oldest sessions past this total size (0 = no limit) |
 | `download_covers` | `true` | Let the window fetch a cover for games whose launcher keeps none |
+| `addons.wifi_reset` | `false` | Wi-Fi auto-reset (the **Add-ons** page). The collector pings about four times a second while it's on |
 
 ## Usage
 
@@ -126,13 +128,13 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | Home | Recommended fixes from your sessions, your last session, live CPU/RAM/GPU bars |
 | Live | The game being recorded: FPS, component gauges and charts |
 | Performance | Live CPU, GPU and RAM cards; click the CPU card for every core; Apps and Background programs |
-| Sessions | Every session by month, with filter and search; opens the report |
+| Sessions | Every session by month, with filter and search; opens the report. **Copy** and **Download** save a report as text |
 | Library | Your games, covers, play counts and *Record* switches; **Rescan now** finds new games |
 | System | Your hardware, how RigPulse rates numbers on it, and setup tips |
-| Colours | Test page with every theme colour (development) |
+| Add-ons | Optional extras, all off by default: Wi-Fi auto-reset (turns Wi-Fi off and on after 1.5 s with no reply) |
 | Settings | Collector, games, what to track, apps to close, storage |
 
-`rigpulse.exe --page <name>` opens straight on a page: `home`, `live`, `performance`, `sessions`, `report`, `library`, `system`, `colours` or `settings`.
+`rigpulse.exe --page <name>` opens straight on a page: `home`, `live`, `performance`, `sessions`, `report`, `library`, `system`, `addons` or `settings`.
 
 **Collector commands**
 
@@ -163,7 +165,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | Folder | Purpose |
 | --- | --- |
 | [`common/`](common) | Shared by both programs: data files, settings, game library scan, analysis |
-| [`agent/`](agent) | The collector: game detection, sensors, frame times, ping, app closing, install |
+| [`agent/`](agent) | The collector: game detection, sensors, frame times, ping, app closing, install, Wi-Fi auto-reset |
 | [`ui/`](ui) | The window: pages, theme, widgets, charts, live monitor, hardware detection |
 | [`docs/`](docs) | Install and data format guides, and the README diagrams ([`docs/diagrams/`](docs/diagrams), Mermaid sources in `src/`) |
 
@@ -178,18 +180,21 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | [`common/src/library.rs`](common/src/library.rs) | Launcher scan, `library.json`, covers on disk |
 | [`common/src/report.rs`](common/src/report.rs) | Analysis: verdict, findings, stutters, alerts |
 | [`common/src/hist.rs`](common/src/hist.rs) | Frame-time histogram for 1% and 0.1% lows |
-| [`common/src/sysmon.rs`](common/src/sysmon.rs) | Live bars on Home |
+| [`common/src/pdh.rs`](common/src/pdh.rs) | Windows performance counters, shared by both programs |
+| [`common/src/procs.rs`](common/src/procs.rs) | Process list and per-process CPU and memory, shared by both programs |
+| [`common/src/nvidia.rs`](common/src/nvidia.rs) | NVIDIA readings (NVML), shared by both programs |
 | [`agent/src/main.rs`](agent/src/main.rs) | Collector loop, game detection, recording, commands |
 | [`agent/src/frames.rs`](agent/src/frames.rs) | ETW frame-time trace |
 | [`agent/src/sensors.rs`](agent/src/sensors.rs) | CPU, GPU and RAM sensors |
 | [`agent/src/ping.rs`](agent/src/ping.rs) | Router and internet ping |
 | [`agent/src/procs.rs`](agent/src/procs.rs) | Background apps, closing and reopening apps |
 | [`agent/src/install.rs`](agent/src/install.rs) | Install, uninstall, FPS permission |
+| [`agent/src/wifi_reset.rs`](agent/src/wifi_reset.rs) | Wi-Fi auto-reset add-on |
 | [`ui/src/main.rs`](ui/src/main.rs) | Window, sidebar, data refresh |
 | [`ui/src/theme.rs`](ui/src/theme.rs) | Colours, fonts, rating limits, cards |
 | [`ui/src/widgets.rs`](ui/src/widgets.rs) | Drawn icons, rings, bars, badges, cover tiles |
 | [`ui/src/charts.rs`](ui/src/charts.rs) | Session charts |
-| [`ui/src/monitor.rs`](ui/src/monitor.rs) | Live readings for the Performance page |
+| [`ui/src/monitor.rs`](ui/src/monitor.rs) | Live readings for Home's bars and the Performance page |
 | [`ui/src/system.rs`](ui/src/system.rs) | Hardware detection for the System page |
 | [`ui/src/covers.rs`](ui/src/covers.rs) | Downloading missing game covers |
 | [`ui/src/pages/`](ui/src/pages) | One file per page |
@@ -204,14 +209,14 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 .
 ├── .github/                screenshots for this README
 ├── agent/
-│   └── src/                frames, install, main, ping, procs, sensors
+│   └── src/                frames, install, main, ping, procs, sensors, wifi_reset
 ├── common/
-│   └── src/                config, db, hist, lib, library, report, sysmon
+│   └── src/                config, db, hist, lib, library, nvidia, pdh, procs, report
 ├── docs/                   DATA_FORMAT.md, INSTALL.md, diagrams/
 ├── ui/
 │   ├── assets/fonts/       Inter-Regular.otf, Inter-SemiBold.otf, OFL.txt
 │   └── src/
-│       ├── pages/          colours, home, library, live, performance, sessions, settings, system
+│       ├── pages/          addons, home, library, live, performance, sessions, settings, system
 │       └── charts, covers, main, monitor, system, theme, widgets
 ├── Cargo.toml
 ├── LICENSE
@@ -224,7 +229,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 
 - **No driver:** sensors come from Windows' own counters and event traces. RigPulse never loads a kernel driver, which also keeps it clear of anti-cheat.
 - **Normal user rights:** the collector runs as you. Admin is asked for once, only to allow FPS capture.
-- **No telemetry:** nothing about your sessions or PC leaves it. The collector's only network traffic is ping packets to your router and 1.1.1.1.
+- **No telemetry:** nothing about your sessions or PC leaves it. The collector's only network traffic is ping packets to your router and 1.1.1.1: once a second while recording, and about four times a second while the Wi-Fi auto-reset add-on is on. That add-on can also turn your Wi-Fi off and on.
 - **Cover downloads:** the window fetches a cover only for games with none on disk, sending just the game's name (Microsoft Store catalogue) or Steam app id (Steam's image server). This can be turned off in Settings.
 - **Local data:** sessions, settings and covers are plain files in `%USERPROFILE%\RigPulse`; delete the folder to remove everything.
 - **No scripts:** install, shortcuts and closing apps use Windows APIs directly; RigPulse launches no PowerShell or command prompt.

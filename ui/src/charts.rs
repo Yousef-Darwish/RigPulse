@@ -4,7 +4,7 @@
 
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText, Ui};
-use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoints, Span, VLine};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Span, VLine};
 use rigpulse_common::db::Sample;
 
 pub struct Series<'a> {
@@ -110,7 +110,8 @@ pub struct ChartOpts<'a> {
     pub interactive: bool,
     pub markers: &'a [i64],
     pub y_max: Option<f64>,
-    pub threshold: Option<(f64, Color32)>,
+    /// The session's peak CPU clock in MHz (the summary's `cpu_mhz_peak`), which the clock line is rated against.
+    pub clock_peak_mhz: Option<f64>,
 }
 
 fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series: &[Series], bg: &[(f64, f64)], o: &ChartOpts) {
@@ -134,7 +135,6 @@ fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series
     }
     let lines: Vec<(Vec<Vec<[f64; 2]>>, &Series)> = series.iter().map(|s| (points(samples, t0, s.get, o.max_points), s)).collect();
     let markers: Vec<f64> = o.markers.iter().map(|t| (*t - t0) as f64 / 1000.0).collect();
-    let threshold = o.threshold;
     let bg = bg.to_vec();
     plot.show(ui, move |p| {
         for (a, b) in bg {
@@ -143,9 +143,6 @@ fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series
         }
         for x in markers {
             p.vline(VLine::new("stutter", x).color(RED.gamma_multiply(0.35)).width(1.0));
-        }
-        if let Some((y, c)) = threshold {
-            p.hline(HLine::new("", y).color(c).width(1.0));
         }
         // The first line is drawn bright and on top; later lines are fainter and thinner, so lines that share
         // a colour stay tellable apart. Same name for every run keeps one legend entry per line.
@@ -181,9 +178,8 @@ pub fn toggles(ui: &mut Ui, show: &mut [bool; 5]) {
 /// The standard stack used by both the live view and reports.
 pub fn stack(ui: &mut Ui, key: &str, samples: &[Sample], t0: i64, show: &[bool; 5], o: &ChartOpts) {
     let bg = background_ranges(samples, t0);
-    // The clock is rated against its own peak, worked out the same way as the report's (98th percentile).
-    let mut mhz: Vec<f64> = samples.iter().filter_map(|s| s.cpu_mhz).filter(|v| v.is_finite()).collect();
-    let peak_ghz = rigpulse_common::report::pct(&mut mhz, 0.98).map_or(0.0, |m| m / 1000.0);
+    // The clock is rated against the session's peak from the summary (not re-sorted on every frame).
+    let peak_ghz = o.clock_peak_mhz.map_or(0.0, |m| m / 1000.0);
     let clock_rate = move |v: Option<f64>| clock_color(v, peak_ghz);
     if show[0] {
         chart(ui, &format!("{key}-fps"), "Frame rate (grey = game not in front)", samples, t0, &[

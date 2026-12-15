@@ -79,21 +79,40 @@ pub fn install() -> Result<(), String> {
     // Stop a running collector so its exe can be replaced.
     stop_other_agents();
     std::thread::sleep(std::time::Duration::from_millis(500));
+    // Problems are collected rather than returned straight away: the collector was just stopped, so it must be
+    // started again even if a copy fails (e.g. an older RigPulse window from `bin` is still open).
+    let mut problems = Vec::new();
     if src_dir != dst {
         for f in ["rigpulse-agent.exe", "rigpulse.exe"] {
             let from = src_dir.join(f);
             if from.exists() {
-                std::fs::copy(&from, dst.join(f)).map_err(|e| format!("copy {f}: {e}"))?;
+                if let Err(e) = std::fs::copy(&from, dst.join(f)) {
+                    problems.push(format!("copy {f}: {e}"));
+                }
             }
         }
     }
-    let agent = dst.join("rigpulse-agent.exe");
-    shortcut(&startup_lnk().ok_or("Startup folder not found")?, &agent, "RigPulse background collector")?;
-    if let Some(m) = menu_lnk() {
-        shortcut(&m, &dst.join("rigpulse.exe"), "RigPulse game performance monitor")?;
+    // The copy in `bin` (new or, if the copy failed, the old one); this folder's own as a last resort.
+    let pick = |f: &str| Some(dst.join(f)).filter(|p| p.exists()).unwrap_or_else(|| src_dir.join(f));
+    let agent = pick("rigpulse-agent.exe");
+    match startup_lnk() {
+        Some(lnk) => {
+            if let Err(e) = shortcut(&lnk, &agent, "RigPulse background collector") {
+                problems.push(format!("Startup shortcut: {e}"));
+            }
+        }
+        None => problems.push("Startup folder not found".into()),
     }
-    std::process::Command::new(&agent).current_dir(&dst).creation_flags(DETACHED).spawn().map_err(|e| format!("start collector: {e}"))?;
-    Ok(())
+    if let Some(m) = menu_lnk() {
+        if let Err(e) = shortcut(&m, &pick("rigpulse.exe"), "RigPulse game performance monitor") {
+            problems.push(format!("Start menu shortcut: {e}"));
+        }
+    }
+    let dir = agent.parent().map(Path::to_path_buf).unwrap_or_else(|| dst.clone());
+    if let Err(e) = std::process::Command::new(&agent).current_dir(dir).creation_flags(DETACHED).spawn() {
+        problems.push(format!("start collector: {e}"));
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
 pub fn uninstall() -> Result<(), String> {

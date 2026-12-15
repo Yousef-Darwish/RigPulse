@@ -10,12 +10,14 @@ RigPulse records game performance on Windows. This file tells a person or an AI 
 
 | Path | What it is |
 |---|---|
-| `config.json` | User settings (games, tracking switches, storage limits) |
+| `config.json` | User settings (games, tracking switches, storage limits, optional add-ons) |
 | `library.json` | Installed games found by the launcher scan: name, launcher, install folder, record on/off, artwork (`art`, `art_kind`: `cover`, `wide` or `icon`) and `steam_appid` for Steam games |
 | `art\` | Covers the window downloaded once for games whose launcher keeps none (`<launcher>-<name>.jpg`, 600×900 at most), from the Microsoft Store catalogue or Steam. A `.none` file marks a game with no cover found; it is tried again after 30 days. Delete a file to fetch it again |
 | `agent.status` | Line 1: last heartbeat (Unix ms), written every 10 s while idle and about every 5 s while recording. Line 2: `idle` or `recording <game>` |
 | `caps.json` | What works on this PC: `fps_ok` (frame capture allowed), `gpu_source` (`nvml` = NVIDIA full detail, `pdh` = any GPU, usage only, `none`), `gpu_name`, `cpu_power`. Explains empty columns |
-| `agent.log` | Collector log: start, game detected, session ended, apps closed or left running, errors |
+| `agent.log` | Collector log: start, game detected, session ended, apps closed or left running, Wi-Fi resets, errors. Over 1 MB it is renamed `agent.old.log` and a new one starts |
+| `wifi-resets.log` | Only with the Wi-Fi auto-reset add-on: one line per reset, `<Unix ms> <network name>` |
+| `bin\` | The installed programs (`rigpulse.exe`, `rigpulse-agent.exe`), copied there by **Install & start** |
 | `closed.json` | Only while a game runs: apps closed for it (`exe`, `path`), so they are reopened even if the collector stops mid-game. Deleted once they are reopened |
 | `config.bad.json` | A copy of a `config.json` that couldn't be read (RigPulse used default settings instead). Fix it and copy it back, or delete it |
 | `sessions\<id>\` | One folder per game session. `<id>` = start time in Unix ms |
@@ -35,7 +37,7 @@ A session with `end_ms: null` in `meta.json` and no `summary.json` is still reco
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "id": 1797260148178,
   "game": "VALORANT",
   "exe": "VALORANT-Win64-Shipping.exe",
@@ -86,8 +88,8 @@ The first line is the header. An **empty cell means "not measured"** (sensor off
 Example:
 
 ```csv
-t_ms,fps,low1_fps,low01_fps,ft_max_ms,cpu_pct,core_max_pct,game_thread_pct,game_cpu_pct,cpu_mhz,cpu_w,cpu_limit_pct,gpu_pct,gpu_c,gpu_mhz,gpu_w,gpu_reasons,ram_pct,ram_gb,ping_gw_ms,ping_net_ms,fg
-1797260153122,241.0,168.4,121.9,11.20,38.5,97.0,96.1,9.40,2130,35.2,100,34,64,1650,48.3,4,71,22.30,3,11,1
+t_ms,fps,low1_fps,low01_fps,ft_max_ms,cpu_pct,core_max_pct,game_thread_pct,game_cpu_pct,cpu_mhz,cpu_w,cpu_limit_pct,gpu_pct,gpu_c,gpu_mhz,gpu_w,gpu_reasons,ram_pct,ram_gb,ping_gw_ms,ping_net_ms,fg,gpu_vram_gb
+1797260153122,241.0,168.4,121.9,11.20,38.5,97.0,96.1,9.40,2130,35.2,100,34,64,1650,48.3,4,71,22.30,3,11,1,2.10
 ```
 
 ### `procs.csv`
@@ -107,34 +109,49 @@ Written once when the game exits. Built from **analysed seconds only**: game in 
 |---|---|
 | `duration_s`, `analysed_s` | Session length and the part that was analysed, in seconds |
 | `fps_avg`, `low1`, `low01` | Over every frame of the analysed time when `lows_exact` is true |
-| `stutter_count`, `stutter_times` | Samples (seconds, at 1-second sampling) with a frame over 2.5× the typical frame time and over 25 ms |
+| `stutter_count`, `stutter_times` | Samples (seconds, at 1-second sampling) with a frame over 2.5× the typical frame time and over 25 ms. `stutter_times` keeps the first 50 |
 | `game_thread_p90` | 90th percentile of `game_thread_pct` |
-| `cpu_mhz_p50`, `cpu_mhz_peak` | Typical in-game clock vs. the highest the CPU reached in the session |
+| `cpu_mhz_p50`, `cpu_mhz_peak` | Typical in-game clock vs. what the CPU reached at other times: the 98th percentile of the whole session (menus included), so one brief spike doesn't count |
 | `cpu_w_p50`, `cpu_w_peak` | Same for CPU power |
+| `cpu_avg`, `core_max_avg`, `gpu_avg`, `gpu_temp_max`, `gpu_w_p50`, `ram_max` | Averages, highest values and the median GPU power over the analysed time |
 | `ping_gw_p50/p99`, `ping_net_p50/p99`, `ping_loss_pct` | Network. Loss only counts targets that answered at least once (many routers never answer pings) |
 | `limiter` | One-line verdict on what limited FPS. Says "GPU not measured" when the GPU column is empty |
 | `findings[]` | `{severity: Good/Info/Warn/Bad, title, detail, fix}` sorted worst first |
-| `events[]` | Alert history: `{kind, severity, title, detail, start_t, end_t}` (Unix ms). Kinds: `fps_drop` (below 70% of typical FPS for 10 s+), `stutter` (3+ stutters within 20 s), `ram` (90%+ for 30 s+), `ping_local`, `ping_net`, `cpu_power` (clock under 75% of peak at flat power for 60 s+), `gpu_thermal`. Same-kind alerts under 2 minutes apart are merged |
+| `events[]` | Alert history: `{kind, severity, title, detail, start_t, end_t}` (Unix ms). Kinds: `fps_drop` (below 70% of the typical FPS for 10 s+), `stutter` (3+ stutters within 20 s), `ram` (at or above the nearly-full limit for this PC for 30 s+: less than 8% of RAM, or 1 GB, left free; 90% when the RAM size is unknown), `ping_local` (router ping 30 ms+ or no reply for 2 s+), `ping_net` (internet ping at least 3× typical and 60 ms+ for 2 s+ while the router was fine), `cpu_power` (clock under 75% of peak while drawing at least 90% of its typical power, for 60 s+), `gpu_thermal` (NVIDIA thermal throttling for 10 s+). Same-kind alerts under 2 minutes apart are merged |
 | `gpu_vram_peak` | Highest VRAM use in GB |
 
 `rigpulse-agent.exe --reanalyze` rebuilds every `summary.json` with the current rules (useful after an update).
 
 ## How to diagnose (rules RigPulse itself uses)
 
-Use rows with `fg = 1` and `fps >= 20`.
+Use rows with `fg = 1` and `fps >= 20` (with no FPS data at all, every row with `fg = 1`). "Typical" means the median.
 
-| Pattern | Meaning |
+**The verdict (`limiter`)**
+
+| Pattern | Verdict |
 |---|---|
-| `gpu_pct` ≥ 90 | GPU-bound. Normal; lower graphics settings for more FPS |
-| `gpu_pct` < 85 and `game_thread_pct` ≥ 80 (or `core_max_pct` ≥ 85) | CPU-bound on the game's main thread |
-| `cpu_mhz` well below `cpu_mhz_peak` (under 75%) while `cpu_w` stays flat | CPU held by its **power limit**. On laptops, raise the power mode (e.g. PredatorSense Turbo) |
-| `cpu_limit_pct` < 100 for long stretches | Firmware performance limit (often thermal) |
-| `gpu_reasons` has 8/32/64 while `gpu_pct` is high | GPU thermal throttling |
-| `ft_max_ms` spikes with steady `fps` | Stutters (single long frames). Line them up with `ping_*`, `procs.csv` and `ram_pct` |
-| `ping_gw_ms` spikes | Local Wi-Fi problem (PC↔router) |
-| `ping_net_ms` spikes, `ping_gw_ms` fine | Internet/ISP problem |
-| `fps` flat at one value | Frame cap reached (not a problem) |
-| `ram_pct` ≥ 90 | Memory pressure; check `procs.csv` |
+| `fps` flat: the 90th percentile within 3% of a median above 30 | FPS cap (not a problem) |
+| average `gpu_pct` ≥ 90 | GPU-bound. Normal; lower graphics settings for more FPS |
+| average `gpu_pct` < 85 and `game_thread_pct` (90th percentile) ≥ 80 or average `core_max_pct` ≥ 85 | CPU-bound on the game's main thread |
+| average `gpu_pct` < 85 otherwise | CPU or game engine (the GPU has headroom) |
+| average `gpu_pct` 85–90 | Balanced |
+| `gpu_pct` empty | "Likely CPU" when the CPU is busy as above, else "Not enough data" |
+
+**Findings**
+
+| Pattern | Finding |
+|---|---|
+| Typical `cpu_mhz` under 75% of `cpu_mhz_peak` while `cpu_w` stays flat, **or** 20%+ of play under 75% of peak while drawing at least 90% of typical power | CPU held back by its **power limit** (Bad when the CPU side limits FPS, else Warn). On laptops, raise the power mode (e.g. PredatorSense Turbo) |
+| `cpu_limit_pct` under 99 in more than 20% of play | Firmware performance limit (often thermal) |
+| `gpu_reasons` has 8/32/64 in more than 10% of the seconds with `gpu_pct` ≥ 80 | GPU thermal throttling |
+| `gpu_reasons` has 4 in more than 30% of the seconds with `gpu_pct` ≥ 80, over at least a minute of them | GPU at its power limit (Info; normal on laptops) |
+| `gpu_c` reached 87 °C | GPU running hot |
+| 2+ stutters per 10 minutes (6+ = Bad) | Stutters (single long frames). Line them up with `ping_*`, `procs.csv` and `ram_pct` |
+| Router ping 99th percentile over 30 ms, or 3+ episodes of 30 ms+ or no reply (6+ or the high 99th percentile = Bad) | Local network problem (PC↔router, usually Wi-Fi) |
+| Internet ping 99th percentile over 3× typical and over 60 ms, router fine | Internet/ISP problem |
+| More than 1% of pings got no reply (counting only targets that answered at least once) | Packet loss |
+| `ram_pct` reached the nearly-full limit for this PC (less than 8%, or 1 GB, of RAM free; 92% on a 32 GB PC, 87.5% on 8 GB) | RAM nearly full: memory pressure; check `procs.csv` |
+| A background app averaged 2%+ CPU | Busy background app (Info; up to 3 named) |
 
 ## Reading tips for agents
 

@@ -68,11 +68,10 @@ pub struct Summary {
 }
 
 /// Joins seconds where `bad` holds into ranges (gaps up to `gap_ms` bridged), keeping ranges of at least `min_ms`.
-fn ranges(a: &[&Sample], bad: impl Fn(&Sample) -> bool, gap_ms: i64, min_ms: i64) -> Vec<(i64, i64, Vec<usize>)> {
+/// `step_ms` is the sample interval, worked out once per analysis.
+fn ranges(a: &[&Sample], step_ms: i64, bad: impl Fn(&Sample) -> bool, gap_ms: i64, min_ms: i64) -> Vec<(i64, i64, Vec<usize>)> {
     // Bridge at least 2.5 sample intervals, so 2- or 5-second sampling doesn't split one problem into many.
-    let mut steps: Vec<f64> = a.windows(2).map(|w| (w[1].t - w[0].t) as f64).collect();
-    let interval = pct(&mut steps, 0.5).unwrap_or(1000.0) as i64;
-    let gap_ms = gap_ms.max(interval * 5 / 2);
+    let gap_ms = gap_ms.max(step_ms * 5 / 2);
     let mut out: Vec<(i64, i64, Vec<usize>)> = Vec::new();
     for (i, s) in a.iter().enumerate() {
         if !bad(s) {
@@ -93,15 +92,40 @@ fn ranges(a: &[&Sample], bad: impl Fn(&Sample) -> bool, gap_ms: i64, min_ms: i64
 /// Router ping at or above this (ms) counts as a local network spike.
 const LOCAL_SPIKE_MS: f64 = 30.0;
 
+/// Below this share of its peak clock, while drawing its usual power, the CPU is held by its power limit. The
+/// window's chart colours use it too.
+pub const POWER_HELD_SHARE: f64 = 0.75;
+
+/// A sample counts as a stutter when its longest frame took over 2.5× the typical frame time and over 25 ms.
+pub fn stutter_ms(fps_avg: Option<f64>) -> f64 {
+    (1000.0 / fps_avg.unwrap_or(60.0) * 2.5).max(25.0)
+}
+
+/// RAM in use (%) at which memory is busy and at which it is nearly full, on a PC with `total_gb` installed: less
+/// than 20% (at least 2 GB) free, and less than 8% (at least 1 GB) free. The window rates RAM with the same limits.
+/// Unknown size: 80% and 90%.
+pub fn ram_limits_pct(total_gb: f64) -> (f64, f64) {
+    if total_gb <= 0.0 {
+        return (80.0, 90.0);
+    }
+    (100.0 - 100.0 * (total_gb * 0.2).max(2.0) / total_gb, 100.0 - 100.0 * (total_gb * 0.08).max(1.0) / total_gb)
+}
+
+/// Installed RAM worked out from the samples (GB in use ÷ share in use).
+fn ram_total_gb(a: &[&Sample]) -> Option<f64> {
+    let mut v: Vec<f64> = a.iter().filter_map(|s| Some(s.ram_used_gb? * 100.0 / s.ram?)).filter(|t| t.is_finite() && *t > 0.0).collect();
+    pct(&mut v, 0.5)
+}
+
 /// Ranges where the router ping spiked or got no reply (only when the router answers pings at all).
-fn local_spikes(a: &[&Sample]) -> Vec<(i64, i64, Vec<usize>)> {
+fn local_spikes(a: &[&Sample], step_ms: i64) -> Vec<(i64, i64, Vec<usize>)> {
     let pinged = a.iter().any(|s| s.ping_gw.is_some());
-    ranges(a, |s| pinged && s.ping_gw.map_or(true, |p| p >= LOCAL_SPIKE_MS), 3_000, 2_000)
+    ranges(a, step_ms, |s| pinged && s.ping_gw.map_or(true, |p| p >= LOCAL_SPIKE_MS), 3_000, 2_000)
 }
 
 /// A second where the CPU ran below 75% of its peak clock while drawing its usual power: a power cap set the speed.
 fn power_held(s: &Sample, peak_mhz: f64, w50: f64) -> bool {
-    s.cpu_mhz.map_or(false, |m| m < peak_mhz * 0.75) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9)
+    s.cpu_mhz.map_or(false, |m| m < peak_mhz * POWER_HELD_SHARE) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9)
 }
 
 fn dur(ms: i64) -> String {
@@ -110,31 +134,31 @@ fn dur(ms: i64) -> String {
 }
 
 /// Builds the alert history from analysed seconds.
-fn events(sm: &Summary, a: &[&Sample]) -> Vec<Event> {
+fn events(sm: &Summary, a: &[&Sample], ram_full: f64, step_ms: i64) -> Vec<Event> {
     let mut ev = Vec::new();
     let push = |ev: &mut Vec<Event>, kind: &str, sev: Severity, title: &str, detail: String, r: &(i64, i64, Vec<usize>)| {
         ev.push(Event { kind: kind.into(), severity: sev, title: title.into(), detail, start_t: r.0, end_t: r.1 })
     };
-    let typical = pct(&mut a.iter().filter_map(|s| s.fps).collect(), 0.5);
+    let typical = pct(&mut a.iter().filter_map(|s| s.fps).collect::<Vec<_>>(), 0.5);
     if let Some(med) = typical.filter(|m| *m > 30.0) {
-        for r in ranges(a, |s| s.fps.map_or(false, |f| f < med * 0.7), 3_000, 10_000) {
+        for r in ranges(a, step_ms, |s| s.fps.map_or(false, |f| f < med * 0.7), 3_000, 10_000) {
             let low = r.2.iter().filter_map(|&i| a[i].fps).fold(f64::MAX, f64::min);
             let d = format!("FPS stayed below {:.0} (70% of your typical {med:.0}) for {} and fell to {low:.0}.", med * 0.7, dur(r.1 - r.0));
             push(&mut ev, "fps_drop", Severity::Warn, "FPS drop", d, &r);
         }
     }
-    let stutter_ft = sm.fps_avg.map(|f| (1000.0 / f * 2.5).max(25.0)).unwrap_or(25.0);
-    for r in ranges(a, |s| s.ft_max.map_or(false, |m| m > stutter_ft), 20_000, 1).into_iter().filter(|r| r.2.len() >= 3) {
+    let stutter_ft = stutter_ms(sm.fps_avg);
+    for r in ranges(a, step_ms, |s| s.ft_max.map_or(false, |m| m > stutter_ft), 20_000, 1).into_iter().filter(|r| r.2.len() >= 3) {
         let worst = r.2.iter().filter_map(|&i| a[i].ft_max).fold(0.0, f64::max);
         let d = format!("{} stutters within {}; the longest frame took {worst:.0} ms.", r.2.len(), dur(r.1 - r.0));
         push(&mut ev, "stutter", Severity::Warn, "Stutter burst", d, &r);
     }
-    for r in ranges(a, |s| s.ram.map_or(false, |v| v >= 90.0), 5_000, 30_000) {
+    for r in ranges(a, step_ms, |s| s.ram.map_or(false, |v| v >= ram_full), 5_000, 30_000) {
         let peak = r.2.iter().filter_map(|&i| a[i].ram).fold(0.0, f64::max);
-        push(&mut ev, "ram", Severity::Warn, "High RAM use", format!("Memory stayed at 90%+ for {} (peak {peak:.0}%).", dur(r.1 - r.0)), &r);
+        push(&mut ev, "ram", Severity::Warn, "High RAM use", format!("Memory stayed at {ram_full:.0}%+ (nearly full for this PC) for {} (peak {peak:.0}%).", dur(r.1 - r.0)), &r);
     }
     let pinged = a.iter().any(|s| s.ping_gw.is_some());
-    for r in local_spikes(a) {
+    for r in local_spikes(a, step_ms) {
         // Seconds with no reply have no ping value, so the peak covers only pings that came back.
         let peak = r.2.iter().filter_map(|&i| a[i].ping_gw).filter(|p| *p >= LOCAL_SPIKE_MS).reduce(f64::max);
         let dropped = r.2.iter().any(|&i| a[i].ping_gw.is_none());
@@ -149,20 +173,20 @@ fn events(sm: &Summary, a: &[&Sample]) -> Vec<Event> {
     if let Some(med) = sm.ping_net_p50 {
         let lim = (med * 3.0).max(60.0);
         // A router that never answers pings can't be checked, so it doesn't rule out internet spikes.
-        let local_ok = |s: &Sample| !pinged || s.ping_gw.is_some_and(|g| g < 30.0);
+        let local_ok = |s: &Sample| !pinged || s.ping_gw.is_some_and(|g| g < LOCAL_SPIKE_MS);
         let tail = if pinged { "while your local network was fine." } else { "(your router doesn't answer pings, so the local network couldn't be checked)." };
-        for r in ranges(a, |s| local_ok(s) && s.ping_net.is_some_and(|p| p >= lim), 3_000, 2_000) {
+        for r in ranges(a, step_ms, |s| local_ok(s) && s.ping_net.is_some_and(|p| p >= lim), 3_000, 2_000) {
             let peak = r.2.iter().filter_map(|&i| a[i].ping_net).fold(0.0, f64::max);
             push(&mut ev, "ping_net", Severity::Warn, "Internet ping spike", format!("Internet ping reached {peak:.0} ms for {} {tail}", dur(r.1 - r.0)), &r);
         }
     }
     if let (Some(peak), Some(w50)) = (sm.cpu_mhz_peak, sm.cpu_w_p50) {
-        for r in ranges(a, |s| power_held(s, peak, w50), 5_000, 60_000) {
-            let d = format!("CPU held near {w50:.0} W and below {:.1} GHz for {} by its power limit.", peak * 0.75 / 1000.0, dur(r.1 - r.0));
+        for r in ranges(a, step_ms, |s| power_held(s, peak, w50), 5_000, 60_000) {
+            let d = format!("CPU held near {w50:.0} W and below {:.1} GHz for {} by its power limit.", peak * POWER_HELD_SHARE / 1000.0, dur(r.1 - r.0));
             push(&mut ev, "cpu_power", Severity::Warn, "CPU at its power limit", d, &r);
         }
     }
-    for r in ranges(a, |s| s.gpu_reasons.map_or(false, |g| (g as u64) & gpu_reason::THERMAL_ANY != 0), 5_000, 10_000) {
+    for r in ranges(a, step_ms, |s| s.gpu_reasons.map_or(false, |g| (g as u64) & gpu_reason::THERMAL_ANY != 0), 5_000, 10_000) {
         push(&mut ev, "gpu_thermal", Severity::Bad, "GPU thermal throttling", format!("The GPU slowed itself for heat for {}.", dur(r.1 - r.0)), &r);
     }
     ev.sort_by_key(|e| e.start_t);
@@ -194,13 +218,21 @@ fn merge_nearby(ev: Vec<Event>, gap_ms: i64) -> Vec<Event> {
         .collect()
 }
 
-pub fn pct(v: &mut Vec<f64>, p: f64) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
+/// Percentile `p` (0..1) of `v`; sorts `v`. To read several percentiles of one column, sort once and use `at`.
+pub fn pct(v: &mut [f64], p: f64) -> Option<f64> {
     v.sort_by(|a, b| a.total_cmp(b));
-    let i = (((v.len() - 1) as f64) * p).round() as usize;
-    Some(v[i])
+    at(v, p)
+}
+
+/// Percentile `p` (0..1) of an already sorted slice.
+fn at(sorted: &[f64], p: f64) -> Option<f64> {
+    (!sorted.is_empty()).then(|| sorted[(((sorted.len() - 1) as f64) * p).round() as usize])
+}
+
+/// A column, sorted once, for reading several percentiles.
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v
 }
 
 /// Typical time between samples in seconds (median gap), so sample counts can be turned into time.
@@ -230,9 +262,7 @@ pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f6
         return sm;
     }
     sm.duration_s = (all.last().unwrap().t - all.first().unwrap().t) as f64 / 1000.0;
-    // Games that don't present through DXGI (OpenGL, some Vulkan) have no FPS; analyse all in-focus time then.
-    let has_fps = all.iter().any(|s| s.fps.map_or(false, |f| f > 0.0));
-    let a: Vec<&Sample> = all.iter().filter(|s| if has_fps { analysed(s) } else { s.fg }).collect();
+    let a = analysed_samples(all);
     let interval = interval_s(all);
     sm.analysed_s = a.len() as f64 * interval;
 
@@ -252,10 +282,10 @@ pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f6
     }
 
     // Stutters: a frame taking 2.5x the typical frame time and over 25 ms.
-    let median_ft = sm.fps_avg.map(|f| 1000.0 / f).unwrap_or(16.7);
+    let stutter_ft = stutter_ms(sm.fps_avg);
     for s in &a {
         if let Some(m) = s.ft_max {
-            if m > (median_ft * 2.5).max(25.0) {
+            if m > stutter_ft {
                 sm.stutter_count += 1;
                 if sm.stutter_times.len() < 50 {
                     sm.stutter_times.push(s.t);
@@ -276,12 +306,12 @@ pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f6
     sm.gpu_temp_max = col(&a, |s| s.gpu_temp).into_iter().reduce(f64::max);
     sm.gpu_w_p50 = pct(&mut col(&a, |s| s.gpu_w), 0.5);
     sm.ram_max = col(&a, |s| s.ram).into_iter().reduce(f64::max);
-    let gw = col(&a, |s| s.ping_gw);
-    let net = col(&a, |s| s.ping_net);
-    sm.ping_gw_p50 = pct(&mut gw.clone(), 0.5);
-    sm.ping_gw_p99 = pct(&mut gw.clone(), 0.99);
-    sm.ping_net_p50 = pct(&mut net.clone(), 0.5);
-    sm.ping_net_p99 = pct(&mut net.clone(), 0.99);
+    let gw = sorted(col(&a, |s| s.ping_gw));
+    let net = sorted(col(&a, |s| s.ping_net));
+    sm.ping_gw_p50 = at(&gw, 0.5);
+    sm.ping_gw_p99 = at(&gw, 0.99);
+    sm.ping_net_p50 = at(&net, 0.5);
+    sm.ping_net_p99 = at(&net, 0.99);
     // Loss only counts targets that answered at least once: the feature can be off, and many routers
     // never answer pings at all, which is not packet loss.
     let gw_seen = a.iter().any(|s| s.ping_gw.is_some());
@@ -293,12 +323,15 @@ pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f6
     }
 
     sm.gpu_vram_peak = col(&a, |s| s.gpu_vram_gb).into_iter().reduce(f64::max);
-    diagnose(&mut sm, &a, top_bg, interval);
-    sm.events = events(&sm, &a);
+    let ram_total = ram_total_gb(&a);
+    let ram_full = ram_limits_pct(ram_total.unwrap_or(0.0)).1;
+    diagnose(&mut sm, &a, top_bg, interval, ram_full);
+    sm.events = events(&sm, &a, ram_full, (interval * 1000.0) as i64);
     sm
 }
 
-/// Analysed samples as the report uses them (for breakdown tables in the UI).
+/// Analysed samples as the report uses them (also for the breakdown tables in the window). Games that don't present
+/// through DXGI (OpenGL, some Vulkan) have no FPS; then all in-focus time is analysed.
 pub fn analysed_samples(all: &[Sample]) -> Vec<&Sample> {
     let has_fps = all.iter().any(|s| s.fps.map_or(false, |f| f > 0.0));
     all.iter().filter(|s| if has_fps { analysed(s) } else { s.fg }).collect()
@@ -306,8 +339,8 @@ pub fn analysed_samples(all: &[Sample]) -> Vec<&Sample> {
 
 /// Mean, 1st and 99th percentile of one column over analysed samples.
 pub fn stat(a: &[&Sample], f: impl Fn(&Sample) -> Option<f64>) -> (Option<f64>, Option<f64>, Option<f64>) {
-    let v = col(a, f);
-    (avg(&v), pct(&mut v.clone(), 0.01), pct(&mut v.clone(), 0.99))
+    let v = sorted(col(a, f));
+    (avg(&v), at(&v, 0.01), at(&v, 0.99))
 }
 
 fn share(a: &[&Sample], f: impl Fn(&Sample) -> bool) -> f64 {
@@ -321,7 +354,7 @@ const POWER_FIX: &str = "Plug in and use the highest power mode: Windows Setting
      the laptop maker's app (e.g. PredatorSense, Armoury Crate, Legion Space, MSI Center, Alienware Command Center). \
      On a desktop, check the CPU power limits in the BIOS.";
 
-fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], interval: f64) {
+fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], interval: f64, ram_full: f64) {
     let mut f = Vec::new();
     if a.len() < 10 {
         sm.limiter = "Not enough gameplay recorded yet".into();
@@ -341,8 +374,8 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
     let core = sm.core_max_avg;
     let fps_vals: Vec<f64> = a.iter().filter_map(|s| s.fps).collect();
     let capped = {
-        let mut v = fps_vals.clone();
-        match (pct(&mut v.clone(), 0.5), pct(&mut v, 0.9)) {
+        let v = sorted(fps_vals);
+        match (at(&v, 0.5), at(&v, 0.9)) {
             (Some(p50), Some(p90)) => p50 > 30.0 && (p90 - p50) / p50 < 0.03,
             _ => false,
         }
@@ -407,13 +440,13 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
 
     // 2. Is the CPU being held back by its power limit?
     if let (Some(mhz), Some(peak), Some(w)) = (sm.cpu_mhz_p50, sm.cpu_mhz_peak, sm.cpu_w_p50) {
-        let mut ws: Vec<f64> = a.iter().filter_map(|s| s.cpu_w).collect();
-        let flat = match (pct(&mut ws.clone(), 0.1), pct(&mut ws, 0.9)) {
+        let ws = sorted(a.iter().filter_map(|s| s.cpu_w).collect());
+        let flat = match (at(&ws, 0.1), at(&ws, 0.9)) {
             (Some(lo), Some(hi)) => w > 0.0 && (hi - lo) / w < 0.25,
             _ => false,
         };
         let held = share(a, |s| power_held(s, peak, w));
-        if peak > 0.0 && mhz < peak * 0.75 && flat {
+        if peak > 0.0 && mhz < peak * POWER_HELD_SHARE && flat {
             f.push(Finding {
                 severity: if cpu_limits { Severity::Bad } else { Severity::Warn },
                 title: "CPU held back by its power limit".into(),
@@ -435,7 +468,7 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
                      A power cap, not the game, set its speed then.",
                     held * 100.0,
                     dur((held * sm.analysed_s * 1000.0) as i64),
-                    peak * 0.75 / 1000.0,
+                    peak * POWER_HELD_SHARE / 1000.0,
                     peak / 1000.0
                 ),
                 fix: Some(POWER_FIX.into()),
@@ -503,7 +536,7 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
     }
 
     // 5. Network. Spike episodes count too: dropped pings have no value, so the 99th percentile can miss them.
-    let spikes = local_spikes(a).len();
+    let spikes = local_spikes(a, (interval * 1000.0) as i64).len();
     let p99_high = sm.ping_gw_p99.is_some_and(|p| p > LOCAL_SPIKE_MS);
     if p99_high || spikes >= 3 {
         let worst = a.iter().filter_map(|s| s.ping_gw).reduce(f64::max).unwrap_or(0.0);
@@ -551,11 +584,11 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
     }
 
     // 6. Memory and background apps.
-    if let Some(r) = sm.ram_max.filter(|r| *r >= 90.0) {
+    if let Some(r) = sm.ram_max.filter(|r| *r >= ram_full) {
         f.push(Finding {
             severity: Severity::Warn,
             title: "RAM nearly full".into(),
-            detail: format!("Memory use peaked at {r:.0}%."),
+            detail: format!("Memory use peaked at {r:.0}%, at or above the {ram_full:.0}% where this PC has almost no memory left free."),
             fix: Some("Close browsers, launchers and recorders while playing.".into()),
         });
     }
@@ -730,6 +763,21 @@ mod tests {
         assert!(local.iter().all(|e| !e.detail.contains("0 ms") && e.detail.contains("stopped answering")), "{local:?}");
         assert!(sm.ping_gw_p99.is_some_and(|p| p <= 30.0));
         assert!(has(&sm, "Local network spikes (PC to router)"), "{:?}", sm.findings);
+    }
+
+    #[test]
+    fn ram_is_rated_by_how_much_this_pc_has_free() {
+        // 32 GB: "nearly full" from 92% (2.6 GB free); 91% is still fine.
+        let ram = |pct: f64, total: f64| move |_: i64, s: &mut Sample| {
+            s.ram = Some(pct);
+            s.ram_used_gb = Some(total * pct / 100.0);
+        };
+        assert!(!has(&summarize(&session(300, 1000, ram(91.0, 32.0)), None, &[]), "RAM nearly full"));
+        assert!(has(&summarize(&session(300, 1000, ram(93.0, 32.0)), None, &[]), "RAM nearly full"));
+        // 8 GB: from 87.5% (1 GB free), so 89% already counts.
+        assert!(has(&summarize(&session(300, 1000, ram(89.0, 8.0)), None, &[]), "RAM nearly full"));
+        let (busy, full) = ram_limits_pct(32.0);
+        assert_eq!((busy.round(), full.round()), (80.0, 92.0));
     }
 
     #[test]

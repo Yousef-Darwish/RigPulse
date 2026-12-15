@@ -1,4 +1,5 @@
-//! Frame times from ETW: DXGI Present events (the same source PresentMon uses). Needs admin.
+//! Frame times from ETW: DXGI Present events (the same source PresentMon uses). Needs admin or membership of the
+//! built-in "Performance Log Users" group (the window's Allow FPS capture button adds it).
 
 use ferrisetw::provider::Provider;
 use ferrisetw::trace::UserTrace;
