@@ -4,6 +4,7 @@ use super::{heading, split};
 use super::live::limiter_card;
 use crate::charts::{self, ChartOpts};
 use crate::theme::*;
+use crate::system::tidy_name;
 use crate::{fmt_date, fmt_month, fmt_time, widgets, App, Report};
 use eframe::egui::{self, RichText};
 use rigpulse_common::db;
@@ -162,7 +163,7 @@ impl App {
                 "{} · {} analysed (game in front, rendering) · {}",
                 fmt_dur(sm.duration_s),
                 fmt_dur(sm.analysed_s),
-                if r.session.pc.cpu.is_empty() { String::new() } else { format!("{} · {}", r.session.pc.cpu, r.session.pc.gpu) }
+                pc_line(r)
             )));
             ui.add_space(6.0);
             limiter_card(ui, sm, "Session overview");
@@ -244,46 +245,12 @@ impl App {
                 },
             );
 
-            // Full breakdown per component (1st/99th percentiles, so loading screens don't show up as "min 2 FPS").
-            let a = report::analysed_samples(&r.samples);
-            let (fps_avg, fps_lo, fps_hi) = report::stat(&a, |s| s.fps);
-            let (cpu_avg, _, cpu_hi) = report::stat(&a, |s| s.cpu);
-            let (thr_avg, _, thr_hi) = report::stat(&a, |s| s.game_thread);
-            let (mhz_avg, mhz_lo, _) = report::stat(&a, |s| s.cpu_mhz);
-            let (w_avg, _, w_hi) = report::stat(&a, |s| s.cpu_w);
-            let (gpu_avg, _, gpu_hi) = report::stat(&a, |s| s.gpu);
-            let (gt_avg, _, gt_hi) = report::stat(&a, |s| s.gpu_temp);
-            let (gw_avg, _, gw_hi) = report::stat(&a, |s| s.gpu_w);
-            let (ram_avg, _, ram_hi) = report::stat(&a, |s| s.ram);
-            let (gb_avg, _, gb_hi) = report::stat(&a, |s| s.ram_used_gb);
-            let ghz = |v: Option<f64>| fmt_opt(v.map(|m| m / 1000.0), 2, " GHz");
             card(ui, |ui| {
                 section_title(ui, "Full breakdown");
                 ui.label(muted("Low and high are the 1st and 99th percentiles of analysed seconds, so a loading screen can't distort them."));
-                breakdown(ui, "FPS", CELADON, &[
-                    ("Average", fmt_opt(fps_avg, 0, "")),
-                    ("Low (1st pct)", fmt_opt(fps_lo, 0, "")),
-                    ("High (99th pct)", fmt_opt(fps_hi, 0, "")),
-                    ("1% / 0.1% lows", format!("{} / {}", fmt_opt(sm.low1, 0, ""), fmt_opt(sm.low01, 0, ""))),
-                ]);
-                breakdown(ui, "CPU", CELADON, &[
-                    ("Avg / high load", format!("{} / {}", fmt_opt(cpu_avg, 0, "%"), fmt_opt(cpu_hi, 0, "%"))),
-                    ("Game thread avg / high", format!("{} / {}", fmt_opt(thr_avg, 0, "%"), fmt_opt(thr_hi, 0, "%"))),
-                    ("Clock avg / low", format!("{} / {}", ghz(mhz_avg), ghz(mhz_lo))),
-                    ("Power avg / high", format!("{} / {}", fmt_opt(w_avg, 0, " W"), fmt_opt(w_hi, 0, " W"))),
-                ]);
-                breakdown(ui, "GPU", CELADON, &[
-                    ("Avg / high load", format!("{} / {}", fmt_opt(gpu_avg, 0, "%"), fmt_opt(gpu_hi, 0, "%"))),
-                    ("Temp avg / high", format!("{} / {}", fmt_opt(gt_avg, 0, " °C"), fmt_opt(gt_hi, 0, " °C"))),
-                    ("Power avg / high", format!("{} / {}", fmt_opt(gw_avg, 0, " W"), fmt_opt(gw_hi, 0, " W"))),
-                    ("VRAM peak", fmt_opt(sm.gpu_vram_peak, 1, " GB")),
-                ]);
-                breakdown(ui, "Memory and network", CELADON, &[
-                    ("RAM avg / high", format!("{} / {}", fmt_opt(ram_avg, 0, "%"), fmt_opt(ram_hi, 0, "%"))),
-                    ("RAM GB avg / high", format!("{} / {}", fmt_opt(gb_avg, 1, ""), fmt_opt(gb_hi, 1, " GB"))),
-                    ("Router ping typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"))),
-                    ("Internet typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"))),
-                ]);
+                for (title, items) in breakdown_rows(r) {
+                    breakdown(ui, title, CELADON, &items);
+                }
             });
 
             card(ui, |ui| {
@@ -380,6 +347,56 @@ fn breakdown(ui: &mut egui::Ui, title: &str, c: egui::Color32, items: &[(&str, S
     });
 }
 
+/// "CPU · GPU" without (R)/(TM) marks, as the System page shows them.
+fn pc_line(r: &Report) -> String {
+    let pc = &r.session.pc;
+    if pc.cpu.is_empty() { String::new() } else { format!("{} · {}", tidy_name(&pc.cpu), tidy_name(&pc.gpu)) }
+}
+
+/// The "Full breakdown" rows per component (1st/99th percentiles, so loading screens don't show up as "min 2 FPS").
+/// Shared by the report page and the text export.
+fn breakdown_rows(r: &Report) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    let sm = &r.summary;
+    let a = report::analysed_samples(&r.samples);
+    let (fps_avg, fps_lo, fps_hi) = report::stat(&a, |s| s.fps);
+    let (cpu_avg, _, cpu_hi) = report::stat(&a, |s| s.cpu);
+    let (thr_avg, _, thr_hi) = report::stat(&a, |s| s.game_thread);
+    let (mhz_avg, mhz_lo, _) = report::stat(&a, |s| s.cpu_mhz);
+    let (w_avg, _, w_hi) = report::stat(&a, |s| s.cpu_w);
+    let (gpu_avg, _, gpu_hi) = report::stat(&a, |s| s.gpu);
+    let (gt_avg, _, gt_hi) = report::stat(&a, |s| s.gpu_temp);
+    let (gw_avg, _, gw_hi) = report::stat(&a, |s| s.gpu_w);
+    let (ram_avg, _, ram_hi) = report::stat(&a, |s| s.ram);
+    let (gb_avg, _, gb_hi) = report::stat(&a, |s| s.ram_used_gb);
+    let ghz = |v: Option<f64>| fmt_opt(v.map(|m| m / 1000.0), 2, " GHz");
+    vec![
+        ("FPS", vec![
+            ("Average", fmt_opt(fps_avg, 0, "")),
+            ("Low (1st pct)", fmt_opt(fps_lo, 0, "")),
+            ("High (99th pct)", fmt_opt(fps_hi, 0, "")),
+            ("1% / 0.1% lows", format!("{} / {}", fmt_opt(sm.low1, 0, ""), fmt_opt(sm.low01, 0, ""))),
+        ]),
+        ("CPU", vec![
+            ("Avg / high load", format!("{} / {}", fmt_opt(cpu_avg, 0, "%"), fmt_opt(cpu_hi, 0, "%"))),
+            ("Game thread avg / high", format!("{} / {}", fmt_opt(thr_avg, 0, "%"), fmt_opt(thr_hi, 0, "%"))),
+            ("Clock avg / low", format!("{} / {}", ghz(mhz_avg), ghz(mhz_lo))),
+            ("Power avg / high", format!("{} / {}", fmt_opt(w_avg, 0, " W"), fmt_opt(w_hi, 0, " W"))),
+        ]),
+        ("GPU", vec![
+            ("Avg / high load", format!("{} / {}", fmt_opt(gpu_avg, 0, "%"), fmt_opt(gpu_hi, 0, "%"))),
+            ("Temp avg / high", format!("{} / {}", fmt_opt(gt_avg, 0, " °C"), fmt_opt(gt_hi, 0, " °C"))),
+            ("Power avg / high", format!("{} / {}", fmt_opt(gw_avg, 0, " W"), fmt_opt(gw_hi, 0, " W"))),
+            ("VRAM peak", fmt_opt(sm.gpu_vram_peak, 1, " GB")),
+        ]),
+        ("Memory and network", vec![
+            ("RAM avg / high", format!("{} / {}", fmt_opt(ram_avg, 0, "%"), fmt_opt(ram_hi, 0, "%"))),
+            ("RAM GB avg / high", format!("{} / {}", fmt_opt(gb_avg, 1, ""), fmt_opt(gb_hi, 1, " GB"))),
+            ("Router ping typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"))),
+            ("Internet typ. / 99th", format!("{} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"))),
+        ]),
+    ]
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum RowAction {
     Open,
@@ -395,7 +412,7 @@ fn report_text(r: &Report) -> String {
     let _ = writeln!(t, "RigPulse session report: {}", r.session.game);
     let _ = writeln!(t, "{} · {} long · {} analysed (game in front, rendering)", fmt_date(r.session.start_ms), fmt_dur(sm.duration_s), fmt_dur(sm.analysed_s));
     if !r.session.pc.cpu.is_empty() {
-        let _ = writeln!(t, "PC: {} · {}", r.session.pc.cpu, r.session.pc.gpu);
+        let _ = writeln!(t, "PC: {}", pc_line(r));
     }
     let _ = writeln!(t, "Main limit: {}", sm.limiter);
 
@@ -408,6 +425,14 @@ fn report_text(r: &Report) -> String {
     let _ = writeln!(t, "  RAM high: {}", fmt_opt(sm.ram_max, 0, "%"));
     let _ = writeln!(t, "  Router ping typ. / 99th: {} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"));
     let _ = writeln!(t, "  Internet ping typ. / 99th: {} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"));
+
+    let _ = writeln!(t, "\nFull breakdown (low and high are the 1st and 99th percentiles of analysed seconds)");
+    for (title, items) in breakdown_rows(r) {
+        let _ = writeln!(t, "  {title}");
+        for (k, v) in items {
+            let _ = writeln!(t, "    {k}: {v}");
+        }
+    }
 
     if let Some((ps, psm)) = &r.previous {
         let _ = writeln!(t, "\nCompared with the previous session ({})", fmt_date(ps.start_ms));

@@ -463,7 +463,8 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
             detail: format!("The GPU slowed itself for heat in {:.0}% of busy seconds.", thermal * 100.0),
             fix: Some("Improve airflow: clean dust from vents and fans; on a laptop use a stand or cooling pad, on a desktop check case fans.".into()),
         });
-    } else if busy.len() > 10 && power > 0.3 {
+    } else if busy.len() as f64 * interval >= 60.0 && power > 0.3 {
+        // At least a minute of heavy GPU use, so a few busy seconds in a long session don't make a finding.
         f.push(Finding {
             severity: Severity::Info,
             title: "GPU at its power limit".into(),
@@ -743,3 +744,4 @@ mod tests {
         assert!(f.detail.starts_with("For 30% of play"), "{}", f.detail);
     }
 }
+

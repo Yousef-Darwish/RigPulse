@@ -460,15 +460,29 @@ impl eframe::App for App {
                         });
                     }
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
-                    Tab::Home => self.home(ui),
-                    Tab::Live => self.live_page(ui),
-                    Tab::Sessions => self.sessions_page(ui),
-                    Tab::Library => self.library_page(ui),
-                    Tab::Settings => self.settings_page(ui),
-                    Tab::System => self.system_page(ui),
-                    Tab::Performance => self.performance_page(ui),
-                    Tab::Colours => pages::colours::colours_page(ui),
+                // Up/Down arrows scroll the page, unless a text box or other control has the keyboard.
+                let arrows = if ui.ctx().memory(|m| m.focused().is_none()) {
+                    ui.input(|i| {
+                        let n = |k| i.num_presses(k) as f32;
+                        (n(egui::Key::ArrowUp) - n(egui::Key::ArrowDown)) * 60.0
+                    })
+                } else {
+                    0.0
+                };
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    if arrows != 0.0 {
+                        ui.scroll_with_delta(egui::vec2(0.0, arrows));
+                    }
+                    match self.tab {
+                        Tab::Home => self.home(ui),
+                        Tab::Live => self.live_page(ui),
+                        Tab::Sessions => self.sessions_page(ui),
+                        Tab::Library => self.library_page(ui),
+                        Tab::Settings => self.settings_page(ui),
+                        Tab::System => self.system_page(ui),
+                        Tab::Performance => self.performance_page(ui),
+                        Tab::Colours => pages::colours::colours_page(ui),
+                    }
                 });
             });
     }
