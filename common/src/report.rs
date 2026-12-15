@@ -90,6 +90,20 @@ fn ranges(a: &[&Sample], bad: impl Fn(&Sample) -> bool, gap_ms: i64, min_ms: i64
     out
 }
 
+/// Router ping at or above this (ms) counts as a local network spike.
+const LOCAL_SPIKE_MS: f64 = 30.0;
+
+/// Ranges where the router ping spiked or got no reply (only when the router answers pings at all).
+fn local_spikes(a: &[&Sample]) -> Vec<(i64, i64, Vec<usize>)> {
+    let pinged = a.iter().any(|s| s.ping_gw.is_some());
+    ranges(a, |s| pinged && s.ping_gw.map_or(true, |p| p >= LOCAL_SPIKE_MS), 3_000, 2_000)
+}
+
+/// A second where the CPU ran below 75% of its peak clock while drawing its usual power: a power cap set the speed.
+fn power_held(s: &Sample, peak_mhz: f64, w50: f64) -> bool {
+    s.cpu_mhz.map_or(false, |m| m < peak_mhz * 0.75) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9)
+}
+
 fn dur(ms: i64) -> String {
     let s = (ms / 1000).max(1);
     if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{s}s") }
@@ -120,9 +134,16 @@ fn events(sm: &Summary, a: &[&Sample]) -> Vec<Event> {
         push(&mut ev, "ram", Severity::Warn, "High RAM use", format!("Memory stayed at 90%+ for {} (peak {peak:.0}%).", dur(r.1 - r.0)), &r);
     }
     let pinged = a.iter().any(|s| s.ping_gw.is_some());
-    for r in ranges(a, |s| pinged && s.ping_gw.map_or(true, |p| p >= 30.0), 3_000, 2_000) {
-        let peak = r.2.iter().filter_map(|&i| a[i].ping_gw).fold(0.0, f64::max);
-        let d = format!("Ping to your router spiked to {peak:.0} ms or got no reply for {}. Local network (Wi-Fi), not the ISP.", dur(r.1 - r.0));
+    for r in local_spikes(a) {
+        // Seconds with no reply have no ping value, so the peak covers only pings that came back.
+        let peak = r.2.iter().filter_map(|&i| a[i].ping_gw).filter(|p| *p >= LOCAL_SPIKE_MS).reduce(f64::max);
+        let dropped = r.2.iter().any(|&i| a[i].ping_gw.is_none());
+        let what = match (peak, dropped) {
+            (Some(p), true) => format!("Ping to your router spiked to {p:.0} ms and some pings got no reply"),
+            (Some(p), false) => format!("Ping to your router spiked to {p:.0} ms"),
+            (None, _) => "Your router stopped answering pings".into(),
+        };
+        let d = format!("{what} for {}. Local network (Wi-Fi), not the ISP.", dur(r.1 - r.0));
         push(&mut ev, "ping_local", Severity::Bad, "Local network spike", d, &r);
     }
     if let Some(med) = sm.ping_net_p50 {
@@ -136,7 +157,7 @@ fn events(sm: &Summary, a: &[&Sample]) -> Vec<Event> {
         }
     }
     if let (Some(peak), Some(w50)) = (sm.cpu_mhz_peak, sm.cpu_w_p50) {
-        for r in ranges(a, |s| s.cpu_mhz.map_or(false, |m| m < peak * 0.75) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9), 5_000, 60_000) {
+        for r in ranges(a, |s| power_held(s, peak, w50), 5_000, 60_000) {
             let d = format!("CPU held near {w50:.0} W and below {:.1} GHz for {} by its power limit.", peak * 0.75 / 1000.0, dur(r.1 - r.0));
             push(&mut ev, "cpu_power", Severity::Warn, "CPU at its power limit", d, &r);
         }
@@ -296,6 +317,10 @@ fn share(a: &[&Sample], f: impl Fn(&Sample) -> bool) -> f64 {
     a.iter().filter(|s| f(s)).count() as f64 / a.len() as f64
 }
 
+const POWER_FIX: &str = "Plug in and use the highest power mode: Windows Settings > Power > Best performance, plus Turbo/Performance in \
+     the laptop maker's app (e.g. PredatorSense, Armoury Crate, Legion Space, MSI Center, Alienware Command Center). \
+     On a desktop, check the CPU power limits in the BIOS.";
+
 fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], interval: f64) {
     let mut f = Vec::new();
     if a.len() < 10 {
@@ -387,6 +412,7 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
             (Some(lo), Some(hi)) => w > 0.0 && (hi - lo) / w < 0.25,
             _ => false,
         };
+        let held = share(a, |s| power_held(s, peak, w));
         if peak > 0.0 && mhz < peak * 0.75 && flat {
             f.push(Finding {
                 severity: if cpu_limits { Severity::Bad } else { Severity::Warn },
@@ -397,12 +423,22 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
                     mhz / 1000.0,
                     peak / 1000.0
                 ),
-                fix: Some(
-                    "Plug in and use the highest power mode: Windows Settings > Power > Best performance, plus Turbo/Performance in \
-                     the laptop maker's app (e.g. PredatorSense, Armoury Crate, Legion Space, MSI Center, Alienware Command Center). \
-                     On a desktop, check the CPU power limits in the BIOS."
-                        .into(),
+                fix: Some(POWER_FIX.into()),
+            });
+        } else if peak > 0.0 && held >= 0.2 {
+            // On and off: the median clock looks fine, but long stretches were capped.
+            f.push(Finding {
+                severity: if cpu_limits { Severity::Bad } else { Severity::Warn },
+                title: "CPU held back by its power limit".into(),
+                detail: format!(
+                    "For {:.0}% of play (about {}) the CPU sat near {w:.0} W and below {:.1} GHz, but it reached {:.1} GHz at other times. \
+                     A power cap, not the game, set its speed then.",
+                    held * 100.0,
+                    dur((held * sm.analysed_s * 1000.0) as i64),
+                    peak * 0.75 / 1000.0,
+                    peak / 1000.0
                 ),
+                fix: Some(POWER_FIX.into()),
             });
         }
     }
@@ -432,7 +468,8 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
             severity: Severity::Info,
             title: "GPU at its power limit".into(),
             detail: format!(
-                "The GPU hit its power cap in {:.0}% of busy seconds. Normal on laptops; a higher power mode raises the cap.",
+                "In the {} the GPU was 80%+ busy, it was at its power cap {:.0}% of the time. Normal on laptops; a higher power mode raises the cap.",
+                dur((busy.len() as f64 * interval * 1000.0) as i64),
                 power * 100.0
             ),
             fix: None,
@@ -464,15 +501,28 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
         });
     }
 
-    // 5. Network.
-    if let Some(p) = sm.ping_gw_p99.filter(|p| *p > 30.0) {
+    // 5. Network. Spike episodes count too: dropped pings have no value, so the 99th percentile can miss them.
+    let spikes = local_spikes(a).len();
+    let p99_high = sm.ping_gw_p99.is_some_and(|p| p > LOCAL_SPIKE_MS);
+    if p99_high || spikes >= 3 {
+        let worst = a.iter().filter_map(|s| s.ping_gw).reduce(f64::max).unwrap_or(0.0);
         f.push(Finding {
-            severity: Severity::Bad,
+            severity: if p99_high || spikes >= 6 { Severity::Bad } else { Severity::Warn },
             title: "Local network spikes (PC to router)".into(),
-            detail: format!(
-                "Ping to your own router spiked to {p:.0} ms (99th percentile, typical {:.0} ms). This is between the PC and the router, not your ISP.",
-                sm.ping_gw_p50.unwrap_or(0.0)
-            ),
+            detail: if spikes > 0 {
+                format!(
+                    "Ping to your own router went over {LOCAL_SPIKE_MS:.0} ms or got no reply {spikes} time{} (typical {:.0} ms, worst reply {worst:.0} ms). \
+                     This is between the PC and the router, not your ISP.",
+                    if spikes == 1 { "" } else { "s" },
+                    sm.ping_gw_p50.unwrap_or(0.0)
+                )
+            } else {
+                format!(
+                    "Ping to your own router spiked to {:.0} ms (99th percentile, typical {:.0} ms). This is between the PC and the router, not your ISP.",
+                    sm.ping_gw_p99.unwrap_or(0.0),
+                    sm.ping_gw_p50.unwrap_or(0.0)
+                )
+            },
             fix: Some("On Wi-Fi: use a cable or powerline adapter, move closer to the router, or use the 5/6 GHz band. On a cable: try another cable or router port.".into()),
         });
     } else if let (Some(n99), Some(n50)) = (sm.ping_net_p99, sm.ping_net_p50) {
@@ -663,5 +713,33 @@ mod tests {
         assert_eq!(interval_s(&[]), 1.0);
         assert_eq!(interval_s(&session(1, 1000, |_, _| {})), 1.0);
         assert_eq!(interval_s(&session(50, 3000, |_, _| {})), 3.0);
+    }
+
+    #[test]
+    fn router_dropout_is_not_called_0_ms() {
+        // Four 3-second dropouts: no reply, so no ping value. The 99th percentile stays low.
+        let s = session(600, 1000, |i, s| {
+            if i % 150 < 3 {
+                s.ping_gw = None;
+            }
+        });
+        let sm = summarize(&s, None, &[]);
+        let local: Vec<_> = sm.events.iter().filter(|e| e.kind == "ping_local").collect();
+        assert!(!local.is_empty());
+        assert!(local.iter().all(|e| !e.detail.contains("0 ms") && e.detail.contains("stopped answering")), "{local:?}");
+        assert!(sm.ping_gw_p99.is_some_and(|p| p <= 30.0));
+        assert!(has(&sm, "Local network spikes (PC to router)"), "{:?}", sm.findings);
+    }
+
+    #[test]
+    fn cpu_capped_part_of_the_time_is_a_finding() {
+        // 30% of play held at 3.0 GHz by a 35 W cap, the rest at 5.0 GHz: the median clock looks fine.
+        let s = session(600, 1000, |i, s| {
+            s.cpu_w = Some(35.0);
+            s.cpu_mhz = Some(if i < 180 { 3000.0 } else { 5000.0 });
+        });
+        let sm = summarize(&s, None, &[]);
+        let f = sm.findings.iter().find(|f| f.title == "CPU held back by its power limit").expect("finding");
+        assert!(f.detail.starts_with("For 30% of play"), "{}", f.detail);
     }
 }

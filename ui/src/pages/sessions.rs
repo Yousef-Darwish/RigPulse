@@ -4,7 +4,7 @@ use super::{heading, split};
 use super::live::limiter_card;
 use crate::charts::{self, ChartOpts};
 use crate::theme::*;
-use crate::{fmt_date, fmt_month, fmt_time, widgets, App};
+use crate::{fmt_date, fmt_month, fmt_time, widgets, App, Report};
 use eframe::egui::{self, RichText};
 use rigpulse_common::db;
 use rigpulse_common::report::{self, Severity};
@@ -60,8 +60,8 @@ impl App {
                 ui.label(RichText::new(&m).color(MUTED).strong());
                 month = m;
             }
-            let clicked = card(ui, |ui| {
-                let mut clicked = false;
+            let action = card(ui, |ui| {
+                let mut action = None;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&s.game).size(18.0).strong());
                     if let Some(sm) = sm {
@@ -75,7 +75,15 @@ impl App {
                         widgets::pill(ui, "RECORDING", CELADON);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        clicked = ui.button("Open report").clicked();
+                        if ui.button("Download").on_hover_text("Save the report as a text file in your Downloads folder").clicked() {
+                            action = Some(RowAction::Save);
+                        }
+                        if ui.button("Copy").on_hover_text("Copy the report as text").clicked() {
+                            action = Some(RowAction::Copy);
+                        }
+                        if ui.button("Open report").clicked() {
+                            action = Some(RowAction::Open);
+                        }
                         ui.label(muted(fmt_date(s.start_ms)));
                     });
                 });
@@ -90,15 +98,30 @@ impl App {
                         stat(&mut c[3], "Avg GPU", fmt_opt(sm.gpu_avg, 0, "%"), gpu_color(sm.gpu_avg));
                     });
                 }
-                clicked
+                action
             });
-            if clicked {
-                open = Some((*s).clone());
+            if let Some(a) = action {
+                open = Some((a, (*s).clone()));
             }
         }
         drop(list);
-        if let Some(s) = open {
-            self.open_report(&s);
+        match open {
+            Some((RowAction::Open, s)) => self.open_report(&s),
+            Some((a, s)) => match self.load_report(&s).map(|r| report_text(&r)) {
+                None => self.toast("Couldn't read this session"),
+                Some(text) if a == RowAction::Copy => match copy_to_clipboard(&text) {
+                    Ok(()) => self.toast("Report copied to the clipboard"),
+                    Err(e) => self.toast(format!("Couldn't copy the report: {e}")),
+                },
+                Some(text) => match save_report(&s, &text) {
+                    Ok(path) => {
+                        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                        self.toast(format!("Report saved to {}", path.display()));
+                    }
+                    Err(e) => self.toast(format!("Couldn't save the report: {e}")),
+                },
+            },
+            None => {}
         }
     }
 
@@ -168,7 +191,7 @@ impl App {
                             ui.add_space(12.0);
                             charts::toggles(ui, &mut show);
                         });
-                        ui.label(muted("Lines turn green, orange or red at the same limits as the numbers; a chart's second line is fainter · thin red bars = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
+                        ui.label(muted("Lines turn green, orange or red at the same limits as the numbers (CPU clock: orange below 75% of its peak); a chart's second line is fainter · thin red bars = stutters · grey = game not in front · drag to pan, Ctrl+scroll to zoom, double-click to reset"));
                         charts::stack(ui, &format!("r{}", r.sid), &r.samples, t0, &show, &ChartOpts {
                             link: "report", height: 130.0, max_points: 1500, interactive: true, markers: &sm.stutter_times, y_max: None, threshold: None,
                         });
@@ -355,4 +378,122 @@ fn breakdown(ui: &mut egui::Ui, title: &str, c: egui::Color32, items: &[(&str, S
             }
         });
     });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowAction {
+    Open,
+    Copy,
+    Save,
+}
+
+/// The session report as plain text, for the clipboard or a file.
+fn report_text(r: &Report) -> String {
+    use std::fmt::Write;
+    let sm = &r.summary;
+    let mut t = String::new();
+    let _ = writeln!(t, "RigPulse session report: {}", r.session.game);
+    let _ = writeln!(t, "{} · {} long · {} analysed (game in front, rendering)", fmt_date(r.session.start_ms), fmt_dur(sm.duration_s), fmt_dur(sm.analysed_s));
+    if !r.session.pc.cpu.is_empty() {
+        let _ = writeln!(t, "PC: {} · {}", r.session.pc.cpu, r.session.pc.gpu);
+    }
+    let _ = writeln!(t, "Main limit: {}", sm.limiter);
+
+    let _ = writeln!(t, "\nStatistics");
+    let _ = writeln!(t, "  Avg FPS: {} ({} stutters)", fmt_opt(sm.fps_avg, 0, ""), sm.stutter_count);
+    let _ = writeln!(t, "  1% / 0.1% lows: {} / {} ({})", fmt_opt(sm.low1, 0, ""), fmt_opt(sm.low01, 0, ""), if sm.lows_exact { "every frame" } else { "estimated" });
+    let _ = writeln!(t, "  Avg CPU: {} (game thread {})", fmt_opt(sm.cpu_avg, 0, "%"), fmt_opt(sm.game_thread_p90, 0, "%"));
+    let _ = writeln!(t, "  Avg GPU: {} (max {})", fmt_opt(sm.gpu_avg, 0, "%"), fmt_opt(sm.gpu_temp_max, 0, " °C"));
+    let _ = writeln!(t, "  VRAM peak: {}", fmt_opt(sm.gpu_vram_peak, 1, " GB"));
+    let _ = writeln!(t, "  RAM high: {}", fmt_opt(sm.ram_max, 0, "%"));
+    let _ = writeln!(t, "  Router ping typ. / 99th: {} / {}", fmt_opt(sm.ping_gw_p50, 0, ""), fmt_opt(sm.ping_gw_p99, 0, " ms"));
+    let _ = writeln!(t, "  Internet ping typ. / 99th: {} / {}", fmt_opt(sm.ping_net_p50, 0, ""), fmt_opt(sm.ping_net_p99, 0, " ms"));
+
+    if let Some((ps, psm)) = &r.previous {
+        let _ = writeln!(t, "\nCompared with the previous session ({})", fmt_date(ps.start_ms));
+        let _ = writeln!(t, "  Avg FPS: {} vs {}", fmt_opt(sm.fps_avg, 0, ""), fmt_opt(psm.fps_avg, 0, ""));
+        let _ = writeln!(t, "  1% low: {} vs {}", fmt_opt(sm.low1, 0, ""), fmt_opt(psm.low1, 0, ""));
+        let _ = writeln!(t, "  Stutters: {} vs {}", sm.stutter_count, psm.stutter_count);
+    }
+
+    let _ = writeln!(t, "\nFindings");
+    for f in &sm.findings {
+        let _ = writeln!(t, "  [{}] {}", severity_label(f.severity), f.title);
+        let _ = writeln!(t, "    {}", f.detail);
+        if let Some(fix) = &f.fix {
+            let _ = writeln!(t, "    Fix: {fix}");
+        }
+    }
+
+    let _ = writeln!(t, "\nAlert history");
+    if sm.events.is_empty() {
+        let _ = writeln!(t, "  No alerts in this session.");
+    }
+    for e in &sm.events {
+        let _ = writeln!(t, "  {} – {}  [{}] {}: {}", fmt_time(e.start_t), fmt_time(e.end_t), severity_label(e.severity), e.title, e.detail);
+    }
+
+    if !r.top.is_empty() {
+        let _ = writeln!(t, "\nBackground apps during the session (avg / peak CPU)");
+        for (n, a, m) in &r.top {
+            let _ = writeln!(t, "  {n}: {a:.1}% / {m:.1}%");
+        }
+    }
+    t
+}
+
+/// Writes the report to the Downloads folder; returns the file path.
+fn save_report(s: &db::Session, text: &str) -> std::io::Result<std::path::PathBuf> {
+    let game: String = s.game.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+    let when = fmt_date(s.start_ms).replace('/', "-").replace(':', "");
+    let path = downloads_dir().join(format!("RigPulse {} {when}.txt", game.trim()));
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// The user's Downloads folder (follows a moved Downloads folder), or the profile's Downloads as a fallback.
+fn downloads_dir() -> std::path::PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Downloads, KNOWN_FOLDER_FLAG(0), None) {
+            let dir = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            if let Some(d) = dir {
+                return d.into();
+            }
+        }
+    }
+    std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads")
+}
+
+/// Puts text on the Windows clipboard as Unicode text.
+fn copy_to_clipboard(text: &str) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        OpenClipboard(None)?;
+        let result = (|| {
+            EmptyClipboard()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
+            let dst = GlobalLock(mem) as *mut u16;
+            if dst.is_null() {
+                let _ = GlobalFree(Some(mem));
+                return Err(windows::core::Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let _ = GlobalUnlock(mem);
+            // On success the clipboard owns the memory; free it only if handing it over failed.
+            if let Err(e) = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))) {
+                let _ = GlobalFree(Some(mem));
+                return Err(e);
+            }
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        result
+    }
 }

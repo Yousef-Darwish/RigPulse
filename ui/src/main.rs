@@ -254,7 +254,15 @@ impl App {
     }
 
     fn open_report(&mut self, s: &db::Session) {
-        let Some(c) = &self.conn else { return };
+        let Some(r) = self.load_report(s) else { return };
+        self.report = Some(r);
+        self.confirm_delete = None;
+        self.tab = Tab::Sessions;
+    }
+
+    /// A session's full report: samples, summary, background apps and the previous session of the same game.
+    fn load_report(&self, s: &db::Session) -> Option<Report> {
+        let c = self.conn.as_ref()?;
         let samples = db::samples_since(c, s.id, 0).unwrap_or_default();
         let top = db::top_procs(c, s.id, 8).unwrap_or_default();
         let summary = self.summaries.get(&s.id).cloned().unwrap_or_else(|| report::summarize(&samples, None, &top));
@@ -264,9 +272,7 @@ impl App {
             .filter(|o| o.game == s.game && o.start_ms < s.start_ms && o.end_ms.is_some())
             .max_by_key(|o| o.start_ms)
             .and_then(|o| self.summaries.get(&o.id).map(|sm| (o.clone(), sm.clone())));
-        self.report = Some(Report { sid: s.id, session: s.clone(), samples, summary, top, previous });
-        self.confirm_delete = None;
-        self.tab = Tab::Sessions;
+        Some(Report { sid: s.id, session: s.clone(), samples, summary, top, previous })
     }
 
     fn toast(&mut self, msg: impl Into<String>) {

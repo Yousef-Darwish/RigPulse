@@ -156,6 +156,16 @@ pub fn net_ping_color(ms: Option<f64>) -> Color32 {
     rate(ms, 60.0, 100.0, false)
 }
 
+/// CPU clock against its own peak (the report's 98th percentile): orange below 75% of it, the point where
+/// RigPulse's power-limit finding starts. Green until a peak is known.
+pub fn clock_color(ghz: Option<f64>, peak: f64) -> Color32 {
+    match ghz {
+        None => MUTED,
+        Some(v) if peak > 0.0 && v < peak * 0.75 => ORANGE,
+        Some(_) => GREEN,
+    }
+}
+
 /// Inter (SIL Open Font License, `ui/assets/fonts/OFL.txt`), built into the exe so every PC shows the same
 /// letters and sizes whatever fonts it has installed. Made for screens: tall lowercase, clear digits (1 vs l,
 /// 0 vs O) and steady widths, which suits a numbers-heavy dashboard. egui's own fonts stay behind it as a

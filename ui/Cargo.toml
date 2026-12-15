@@ -26,6 +26,9 @@ windows = { workspace = true, features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
     "Win32_Graphics_Dwm",
+    # Copy report: eframe's own clipboard support is off (default-features = false), so the window uses the Windows clipboard directly.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
 ] }
 # Performance page: NVIDIA GPU temperature, clocks and VRAM (loads nvml.dll at run time; other GPUs use Windows counters).
 nvml-wrapper = "0.13"

@@ -7,21 +7,21 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoints, Span, VLine};
 use rigpulse_common::db::Sample;
 
-pub struct Series {
+pub struct Series<'a> {
     pub name: &'static str,
     /// Colour for a value: a rating from `theme` (green / orange / red), or plain celadon when unrated.
-    pub rate: fn(Option<f64>) -> Color32,
+    pub rate: &'a dyn Fn(Option<f64>) -> Color32,
     pub get: fn(&Sample) -> Option<f64>,
 }
 
-/// For measures with no good/bad limit (CPU clock and power; GPU load, which is normal near 100% in games).
+/// For measures with no good/bad limit (CPU power: RigPulse doesn't know this PC's power limit).
 fn unrated(v: Option<f64>) -> Color32 {
     if v.is_some() { CELADON } else { MUTED }
 }
 
 /// Splits a line into runs of one rating colour, cutting exactly where it crosses a limit (found by halving
 /// the step between two points), so the colour changes at the right height on the chart.
-fn colour_runs(pts: &[[f64; 2]], rate: fn(Option<f64>) -> Color32) -> Vec<(Color32, Vec<[f64; 2]>)> {
+fn colour_runs(pts: &[[f64; 2]], rate: &dyn Fn(Option<f64>) -> Color32) -> Vec<(Color32, Vec<[f64; 2]>)> {
     let col = |y: f64| rate(Some(y));
     let mut runs = Vec::new();
     let Some(&first) = pts.first() else { return runs };
@@ -181,35 +181,39 @@ pub fn toggles(ui: &mut Ui, show: &mut [bool; 5]) {
 /// The standard stack used by both the live view and reports.
 pub fn stack(ui: &mut Ui, key: &str, samples: &[Sample], t0: i64, show: &[bool; 5], o: &ChartOpts) {
     let bg = background_ranges(samples, t0);
+    // The clock is rated against its own peak, worked out the same way as the report's (98th percentile).
+    let mut mhz: Vec<f64> = samples.iter().filter_map(|s| s.cpu_mhz).filter(|v| v.is_finite()).collect();
+    let peak_ghz = rigpulse_common::report::pct(&mut mhz, 0.98).map_or(0.0, |m| m / 1000.0);
+    let clock_rate = move |v: Option<f64>| clock_color(v, peak_ghz);
     if show[0] {
         chart(ui, &format!("{key}-fps"), "Frame rate (grey = game not in front)", samples, t0, &[
-            Series { name: "FPS", rate: fps_color, get: |s| s.fps },
-            Series { name: "1% low (60 s)", rate: low_color, get: |s| s.low1 },
+            Series { name: "FPS", rate: &fps_color, get: |s| s.fps },
+            Series { name: "1% low (60 s)", rate: &low_color, get: |s| s.low1 },
         ], &bg, &ChartOpts { y_max: Some(60.0), ..*o });
     }
     if show[1] {
         chart(ui, &format!("{key}-cpu"), "CPU load: the busiest game thread is what limits FPS", samples, t0, &[
-            Series { name: "Busiest game thread", rate: load_color, get: |s| s.game_thread },
-            Series { name: "Busiest core", rate: load_color, get: |s| s.core_max },
-            Series { name: "CPU total", rate: load_color, get: |s| s.cpu },
+            Series { name: "Busiest game thread", rate: &load_color, get: |s| s.game_thread },
+            Series { name: "Busiest core", rate: &load_color, get: |s| s.core_max },
+            Series { name: "CPU total", rate: &load_color, get: |s| s.cpu },
         ], &bg, &ChartOpts { y_max: Some(100.0), ..*o });
     }
     if show[2] {
         chart(ui, &format!("{key}-pwr"), "CPU speed (GHz) and power (W ÷ 10)", samples, t0, &[
-            Series { name: "Clock GHz", rate: unrated, get: |s| s.cpu_mhz.map(|m| m / 1000.0) },
-            Series { name: "Power W÷10", rate: unrated, get: |s| s.cpu_w.map(|w| w / 10.0) },
+            Series { name: "Clock GHz", rate: &clock_rate, get: |s| s.cpu_mhz.map(|m| m / 1000.0) },
+            Series { name: "Power W÷10", rate: &unrated, get: |s| s.cpu_w.map(|w| w / 10.0) },
         ], &bg, o);
     }
     if show[3] {
         chart(ui, &format!("{key}-gpu"), "GPU", samples, t0, &[
-            Series { name: "GPU %", rate: gpu_color, get: |s| s.gpu },
-            Series { name: "GPU °C", rate: gpu_temp_color, get: |s| s.gpu_temp },
+            Series { name: "GPU %", rate: &load_color, get: |s| s.gpu },
+            Series { name: "GPU °C", rate: &gpu_temp_color, get: |s| s.gpu_temp },
         ], &bg, &ChartOpts { y_max: Some(100.0), ..*o });
     }
     if show[4] {
         chart(ui, &format!("{key}-net"), "Ping (ms): router = local network, internet = 1.1.1.1", samples, t0, &[
-            Series { name: "Router", rate: router_ping_color, get: |s| s.ping_gw },
-            Series { name: "Internet", rate: net_ping_color, get: |s| s.ping_net },
+            Series { name: "Router", rate: &router_ping_color, get: |s| s.ping_gw },
+            Series { name: "Internet", rate: &net_ping_color, get: |s| s.ping_net },
         ], &bg, &ChartOpts { y_max: Some(30.0), ..*o });
     }
 }
@@ -221,7 +225,7 @@ mod tests {
     #[test]
     fn line_changes_colour_exactly_at_each_limit() {
         // CPU load rising from 40% to 95% in one step: green up to 60, orange up to 90, red above.
-        let runs = colour_runs(&[[0.0, 40.0], [10.0, 95.0]], load_color);
+        let runs = colour_runs(&[[0.0, 40.0], [10.0, 95.0]], &load_color);
         assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), vec![GREEN, ORANGE, RED]);
         let (cut1, cut2) = (*runs[0].1.last().unwrap(), *runs[1].1.last().unwrap());
         assert!((cut1[1] - 60.0).abs() < 0.01, "first cut at {cut1:?}");
@@ -230,6 +234,18 @@ mod tests {
         assert_eq!(runs[1].1[0], cut1);
         assert_eq!(runs[2].1[0], cut2);
         // A line that never crosses a limit stays one run.
-        assert_eq!(colour_runs(&[[0.0, 10.0], [1.0, 20.0], [2.0, 15.0]], load_color).len(), 1);
+        assert_eq!(colour_runs(&[[0.0, 10.0], [1.0, 20.0], [2.0, 15.0]], &load_color).len(), 1);
+    }
+
+    #[test]
+    fn clock_turns_orange_below_three_quarters_of_its_peak() {
+        assert_eq!(clock_color(Some(3.0), 4.0), GREEN, "exactly 75% is still fine");
+        assert_eq!(clock_color(Some(2.9), 4.0), ORANGE);
+        assert_eq!(clock_color(Some(2.0), 0.0), GREEN, "no peak known yet");
+        // On a chart the clock line is cut where it crosses 75% of the peak (3.0 GHz of 4.0).
+        let rate = |v: Option<f64>| clock_color(v, 4.0);
+        let runs = colour_runs(&[[0.0, 3.8], [10.0, 2.2]], &rate);
+        assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), vec![GREEN, ORANGE]);
+        assert!((runs[0].1.last().unwrap()[1] - 3.0).abs() < 0.01);
     }
 }
