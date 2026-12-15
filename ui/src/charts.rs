@@ -114,6 +114,7 @@ pub struct ChartOpts<'a> {
     pub clock_peak_mhz: Option<f64>,
 }
 
+#[allow(clippy::too_many_arguments)] // one call per chart; grouping these would only move the same fields into a struct
 fn chart(ui: &mut Ui, id: &str, title: &str, samples: &[Sample], t0: i64, series: &[Series], bg: &[(f64, f64)], o: &ChartOpts) {
     ui.label(muted(title));
     let link = egui::Id::unique(o.link);

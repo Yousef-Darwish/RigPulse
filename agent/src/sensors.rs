@@ -81,7 +81,7 @@ pub struct GpuReading {
 }
 
 pub enum Gpu {
-    Nvml(Nvidia),
+    Nvml(Box<Nvidia>),
     /// Any vendor: 3D-engine utilization from Windows, per adapter.
     Pdh { query: Query, counter: Option<Counter> },
 }
@@ -91,7 +91,7 @@ impl Gpu {
     pub fn new() -> Option<Self> {
         if std::env::var_os("RIGPULSE_NO_NVML").is_none() {
             if let Some(nv) = Nvidia::open() {
-                return Some(Gpu::Nvml(nv));
+                return Some(Gpu::Nvml(Box::new(nv)));
             }
         }
         let query = Query::open()?;

@@ -30,6 +30,9 @@ pub struct Config {
     /// The window downloads a cover once for games whose launcher keeps none on disk (Microsoft Store catalogue
     /// or Steam's image server; only the game's name or Steam id is sent). The collector never goes online.
     pub download_covers: bool,
+    /// The window asks GitHub for a newer RigPulse at most once a day and offers to install it. Nothing about the
+    /// user or this PC is sent. Only copies installed by Setup (or the old self-install) check.
+    pub check_updates: bool,
     /// Extra executable names that start a session (case-insensitive), for games outside any launcher.
     pub games: Vec<String>,
     /// Executable names never recorded, even inside a game folder.
@@ -62,6 +65,7 @@ impl Default for Config {
         Self {
             auto_detect: true,
             download_covers: true,
+            check_updates: true,
             // Fallback for games whose install path can't be read (some anti-cheats block it).
             games: ["VALORANT-Win64-Shipping.exe", "League of Legends.exe", "cs2.exe", "r5apex.exe", "FortniteClient-Win64-Shipping.exe"]
                 .iter()

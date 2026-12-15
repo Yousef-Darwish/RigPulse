@@ -3,8 +3,8 @@
 pub use rigpulse_common::procs::{image_path, list, ProcInfo};
 use rigpulse_common::procs::{filetime, ProcTable};
 use std::collections::HashMap;
-use std::time::Instant;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
 
@@ -41,6 +41,10 @@ fn terminate(pid: u32) {
     }
 }
 
+/// How often the game's thread list is refreshed. Listing threads means a snapshot of every thread on the PC
+/// (about 50 ms in a debug build), so in between the open thread handles are read directly.
+const THREAD_LIST_EVERY: Duration = Duration::from_secs(10);
+
 /// Tracks the game's process CPU and its busiest thread.
 pub struct GameCpu {
     pid: u32,
@@ -48,11 +52,66 @@ pub struct GameCpu {
     last: Option<(Instant, u64)>,
     threads: HashMap<u32, u64>,
     threads_at: Option<Instant>,
+    /// The game's threads, kept open between samples.
+    open: HashMap<u32, HANDLE>,
+    listed_at: Option<Instant>,
+}
+
+impl Drop for GameCpu {
+    fn drop(&mut self) {
+        for h in self.open.values() {
+            unsafe {
+                let _ = CloseHandle(*h);
+            }
+        }
+    }
 }
 
 impl GameCpu {
     pub fn new(pid: u32) -> Self {
-        Self { pid, ncpu: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64, last: None, threads: HashMap::new(), threads_at: None }
+        Self {
+            pid,
+            ncpu: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64,
+            last: None,
+            threads: HashMap::new(),
+            threads_at: None,
+            open: HashMap::new(),
+            listed_at: None,
+        }
+    }
+
+    /// Opens handles to the game's new threads and closes those of threads that have ended.
+    fn list_threads(&mut self) {
+        let mut ids = std::collections::HashSet::new();
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return };
+            let mut e = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+            if Thread32First(snap, &mut e).is_ok() {
+                loop {
+                    if e.th32OwnerProcessID == self.pid {
+                        ids.insert(e.th32ThreadID);
+                    }
+                    if Thread32Next(snap, &mut e).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+            self.open.retain(|tid, h| {
+                let keep = ids.contains(tid);
+                if !keep {
+                    let _ = CloseHandle(*h);
+                }
+                keep
+            });
+            for tid in ids {
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.open.entry(tid) {
+                    if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid) {
+                        slot.insert(h);
+                    }
+                }
+            }
+        }
     }
 
     /// Whole process CPU, % of all cores.
@@ -70,27 +129,16 @@ impl GameCpu {
     /// Busiest thread, % of one core. None if threads can't be opened (e.g. protected by anti-cheat).
     pub fn busiest_thread_pct(&mut self) -> Option<f64> {
         let now = Instant::now();
+        if self.listed_at.is_none_or(|t| now.duration_since(t) >= THREAD_LIST_EVERY) {
+            self.list_threads();
+            self.listed_at = Some(now);
+        }
         let mut cur = HashMap::new();
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).ok()?;
-            let mut e = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
-            if Thread32First(snap, &mut e).is_ok() {
-                loop {
-                    if e.th32OwnerProcessID == self.pid {
-                        if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, e.th32ThreadID) {
-                            let (mut c, mut x, mut k, mut u) = Default::default();
-                            if GetThreadTimes(h, &mut c, &mut x, &mut k, &mut u).is_ok() {
-                                cur.insert(e.th32ThreadID, filetime(k) + filetime(u));
-                            }
-                            let _ = CloseHandle(h);
-                        }
-                    }
-                    if Thread32Next(snap, &mut e).is_err() {
-                        break;
-                    }
-                }
+        for (tid, h) in &self.open {
+            let (mut c, mut x, mut k, mut u) = Default::default();
+            if unsafe { GetThreadTimes(*h, &mut c, &mut x, &mut k, &mut u) }.is_ok() {
+                cur.insert(*tid, filetime(k) + filetime(u));
             }
-            let _ = CloseHandle(snap);
         }
         let result = self.threads_at.and_then(|t| {
             let dt = now.duration_since(t).as_secs_f64() * 1e7;
@@ -287,5 +335,34 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         assert!(!is_alive(pid, "cmd.exe"));
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+
+    #[test]
+    fn busiest_thread_is_measured_from_open_handles() {
+        // A thread that keeps one core busy for a moment shows up as this process's busiest thread.
+        let mut g = GameCpu::new(std::process::id());
+        assert_eq!(g.busiest_thread_pct(), None, "the first reading has nothing to compare with");
+        let busy = std::thread::spawn(|| {
+            let t = Instant::now();
+            let mut x = 0u64;
+            while t.elapsed() < Duration::from_millis(400) {
+                x = x.wrapping_add(1);
+            }
+            x
+        });
+        // The new thread appears at the next thread listing; force one.
+        std::thread::sleep(Duration::from_millis(50));
+        g.listed_at = None;
+        let _ = g.busiest_thread_pct();
+        std::thread::sleep(Duration::from_millis(300));
+        let pct = g.busiest_thread_pct().unwrap_or(0.0);
+        let _ = busy.join();
+        assert!(pct > 40.0, "busy thread measured at {pct:.0}%");
+        assert!(!g.open.is_empty());
     }
 }

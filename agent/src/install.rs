@@ -3,6 +3,11 @@
 //! `--install`: copies both exes to `%USERPROFILE%\RigPulse\bin`, adds a Startup shortcut for the collector and
 //! a Start-menu shortcut for the window, then starts the collector. Normal user rights; no admin.
 //! `--uninstall`: stops the collector and removes both shortcuts (data is kept).
+//! `--stop`: stops running collectors and reopens apps they closed (RigPulse Setup calls it before replacing files).
+//!
+//! A copy installed by RigPulse Setup (its uninstaller `unins000.exe` sits next to the exe) stays where Setup put
+//! it: `--install` then only adds the Startup shortcut and starts the collector, and `--uninstall` leaves the
+//! Start-menu shortcut to Setup's own uninstaller.
 //! `--allow-fps <DOMAIN\user>`: run elevated (the UI asks Windows for this); adds that account to the built-in
 //! "Performance Log Users" group (SID S-1-5-32-559), which lets it read frame-time events without admin.
 
@@ -72,9 +77,23 @@ fn stop_other_agents() {
     }
 }
 
+/// True when this folder holds a copy installed by RigPulse Setup.
+fn setup_installed(dir: &Path) -> bool {
+    dir.join("unins000.exe").exists()
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
 pub fn install() -> Result<(), String> {
-    let src_dir = std::env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("no exe folder")?.to_path_buf();
-    let dst = bin_dir();
+    let src_dir = exe_dir().ok_or("no exe folder")?;
+    let by_setup = setup_installed(&src_dir);
+    let dst = if by_setup { src_dir.clone() } else { bin_dir() };
+    if by_setup {
+        // Setup has replaced the old self-install; remove its folder if Setup couldn't (it only goes if empty).
+        let _ = std::fs::remove_dir(rigpulse_common::data_dir().join("bin"));
+    }
 
     // Stop a running collector so its exe can be replaced.
     stop_other_agents();
@@ -103,7 +122,7 @@ pub fn install() -> Result<(), String> {
         }
         None => problems.push("Startup folder not found".into()),
     }
-    if let Some(m) = menu_lnk() {
+    if let Some(m) = menu_lnk().filter(|_| !by_setup) {
         if let Err(e) = shortcut(&m, &pick("rigpulse.exe"), "RigPulse game performance monitor") {
             problems.push(format!("Start menu shortcut: {e}"));
         }
@@ -116,12 +135,19 @@ pub fn install() -> Result<(), String> {
 }
 
 pub fn uninstall() -> Result<(), String> {
+    stop()?;
+    let by_setup = exe_dir().is_some_and(|d| setup_installed(&d));
+    for lnk in [startup_lnk(), menu_lnk().filter(|_| !by_setup)].into_iter().flatten() {
+        let _ = std::fs::remove_file(lnk);
+    }
+    Ok(())
+}
+
+/// Stops running collectors and reopens any apps they closed for a game.
+pub fn stop() -> Result<(), String> {
     stop_other_agents();
     // A collector stopped mid-game hasn't reopened the apps it closed yet.
     crate::procs::reopen(&crate::procs::take_closed());
-    for lnk in [startup_lnk(), menu_lnk()].into_iter().flatten() {
-        let _ = std::fs::remove_file(lnk);
-    }
     Ok(())
 }
 

@@ -1,52 +1,76 @@
 # Install RigPulse
 
-## 1. Download the release
+## 1. Download Setup
 
-From the project's GitHub Releases page, download the Windows release files:
+From the project's [GitHub Releases page](https://github.com/Yousef-Darwish/RigPulse/releases), download
+`RigPulse-Setup-<version>.exe`. The same page lists `SHA256SUMS.txt` if you want to check the download:
 
-- `rigpulse.exe` - the app window
-- `rigpulse-agent.exe` - the background collector
+```powershell
+Get-FileHash .\RigPulse-Setup-0.3.0.exe -Algorithm SHA256
+```
 
-Keep both files in the same folder. RigPulse needs both to install and record game sessions.
+Until releases are code-signed, Windows SmartScreen shows a warning ("Windows protected your PC").
+Only continue if you downloaded Setup from the official Releases page. Smart App Control may block
+unsigned releases outright; don't turn it off to run RigPulse.
 
-## 2. Start the app
+## 2. Run Setup
 
-Double-click `rigpulse.exe`.
+Double-click Setup. It installs RigPulse for your Windows account only, so there's no administrator
+prompt. You choose:
 
-Windows may show a SmartScreen warning because the release is not code-signed. Only continue if
-you downloaded the files from the project's official GitHub Releases page. Smart App Control may
-block unsigned releases outright; don't disable it to run RigPulse.
+- **Install location:** `%LOCALAPPDATA%\Programs\RigPulse` by default, or a folder of your choice.
+- **Start the collector when I sign in to Windows** (on by default): RigPulse records games
+  automatically.
+- **Create a desktop shortcut** (off by default).
+- **Allow FPS capture** (off by default): see step 3.
 
-## 3. Install and start the collector
+Setup adds RigPulse to the Start menu and to **Settings › Apps › Installed apps**, starts the
+collector, and opens the window when you click **Finish**.
 
-In RigPulse, click **Install & start**. It copies both programs to `%USERPROFILE%\RigPulse\bin`,
-adds a Start menu shortcut for the window and a Startup shortcut so the collector starts each time
-you sign in to Windows, and starts the collector now. This step does not require administrator access.
+If you used an older RigPulse that installed itself into `%USERPROFILE%\RigPulse\bin`, Setup replaces
+that copy and keeps all your recordings and settings.
 
-## 4. Allow frame-time capture (optional)
+## 3. Allow frame-time capture (optional)
 
-To record FPS and frame-time data, click **Allow FPS capture** in RigPulse and approve the Windows
-administrator prompt. Then sign out of Windows and sign back in. RigPulse itself does not run as
-administrator.
+To record FPS and frame-time data, Windows must let your account read frame-time events. Tick
+**Allow FPS capture** in Setup, or click **Allow FPS capture** in RigPulse later, and approve the
+Windows administrator prompt once. Then sign out of Windows and sign back in. RigPulse itself never
+runs as administrator.
 
-## 5. Play a game
+## 4. Play a game
 
-RigPulse detects supported games automatically. While a game is running, the app shows that it is
-recording. Open **Sessions** after the game closes to view its report.
+RigPulse detects supported games automatically. While a game is running, the window shows that it is
+recording. Open **Sessions** after the game closes to see its report.
+
+## Updates
+
+Once a day, while the RigPulse window is open, it asks GitHub whether a newer version is out (turn
+this off in **Settings › Check for RigPulse updates**). Nothing about you or your PC is sent. When an
+update is found, RigPulse downloads its Setup, checks it against the release's `SHA256SUMS.txt` and
+its signature, and shows **Update to <version>** at the bottom of the sidebar. Clicking it closes the
+window, installs the update silently and opens RigPulse again. Your data is not touched.
 
 ## Your data
 
-Settings and recordings are stored locally under `%USERPROFILE%\RigPulse`. See the
-[data format guide](DATA_FORMAT.md) for details about recorded session files.
+Settings and recordings are stored under `%USERPROFILE%\RigPulse`, separate from the program files.
+See the [data format guide](DATA_FORMAT.md) for the files and what they contain.
 
 ## Uninstall
 
-In RigPulse, open **Settings** and choose **Remove**. This stops the collector, reopens any apps it
-closed for a game, and removes both shortcuts (Startup and Start menu). Your data and the programs in
-`%USERPROFILE%\RigPulse\bin` stay. To delete everything, remove `%USERPROFILE%\RigPulse` after
-uninstalling.
+Open **Settings › Apps › Installed apps**, find **RigPulse** and choose **Uninstall**. It stops the
+collector, reopens any apps it closed for a game, and removes the program files and shortcuts. It then
+asks whether to delete your recordings and settings too; the default is **No**, which keeps
+`%USERPROFILE%\RigPulse`.
+
+## Without Setup (from source)
+
+If you build RigPulse yourself (see the README), keep `rigpulse.exe` and `rigpulse-agent.exe` in the
+same folder, run `rigpulse.exe` and click **Install & start**. That copies both programs to
+`%USERPROFILE%\RigPulse\bin`, adds Start menu and Startup shortcuts, and starts the collector. In that
+case remove it with **Settings › Remove**. Copies installed this way don't check for updates.
 
 ## Licences
 
 RigPulse is released under the MIT License. The window includes the Inter font, which is under the
-SIL Open Font License 1.1; its text is in the source repository at `ui/assets/fonts/OFL.txt`.
+SIL Open Font License 1.1. Setup installs both licence texts next to the program
+(`LICENSE.txt` and `Inter-font-license.txt`).

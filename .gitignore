@@ -23,3 +23,6 @@ graphify-out/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Release build output on GitHub Actions
+out/

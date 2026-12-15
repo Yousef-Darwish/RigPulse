@@ -6,9 +6,11 @@
 mod charts;
 mod covers;
 mod monitor;
+mod net;
 mod pages;
 mod system;
 mod theme;
+mod update;
 mod widgets;
 
 use eframe::egui::{self, RichText};
@@ -60,6 +62,8 @@ struct App {
     list_at: Option<Instant>,
     live_summary: Option<report::Summary>,
     live_summary_at: Option<Instant>,
+    /// The session so far being re-analysed on a background thread: (session id, result).
+    live_rx: Option<std::sync::mpsc::Receiver<(i64, report::Summary)>>,
     report: Option<Report>,
     cfg: Config,
     new_game: String,
@@ -90,18 +94,26 @@ struct App {
     search: String,
     lib_search: String,
     /// Background apps of the latest finished session (for Home's one-click actions), cached per session.
-    home_bg: Option<(i64, Vec<(String, f64, f64)>)>,
+    home_bg: Option<(i64, Vec<report::BgApp>)>,
     /// Game artwork textures by file path (None = failed to load; don't retry).
     art: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// Covers being decoded on a background thread: (file path, pixels or None if unreadable).
     art_rx: Option<std::sync::mpsc::Receiver<(String, Option<egui::ColorImage>)>>,
     /// A collector command (install / uninstall) running on a background thread: (argument, succeeded).
     agent_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
+    /// A newer RigPulse, downloaded and checked, waiting for "Restart to update".
+    update: Option<update::Ready>,
+    update_rx: Option<std::sync::mpsc::Receiver<update::CheckResult>>,
+    /// When the last update check started, and how it ended (shown in Settings).
+    update_at: Option<Instant>,
+    update_note: String,
     toast: Option<(String, Instant)>,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
+        // A downloaded update has been installed (or abandoned) by the time the window starts again.
+        let _ = std::fs::remove_dir_all(update::dir());
         theme::apply(&cc.egui_ctx);
         theme::fonts(&cc.egui_ctx);
         let mut app = Self {
@@ -119,6 +131,7 @@ impl App {
             list_at: None,
             live_summary: None,
             live_summary_at: None,
+            live_rx: None,
             report: None,
             cfg: Config::load(),
             new_game: String::new(),
@@ -149,6 +162,10 @@ impl App {
             art: Default::default(),
             art_rx: None,
             agent_rx: None,
+            update: None,
+            update_rx: None,
+            update_at: None,
+            update_note: String::new(),
             toast: None,
         };
         // Check for newly installed games every time the window opens (in the background).
@@ -179,11 +196,11 @@ impl App {
 
     fn agent_running(&self) -> bool {
         // The collector writes a heartbeat every 10 s while idle and every 5 s while recording.
-        self.agent.as_ref().map_or(false, |(hb, _)| now_ms() - hb < 30_000)
+        self.agent.as_ref().is_some_and(|(hb, _)| now_ms() - hb < 30_000)
     }
 
     fn poll(&mut self) {
-        if self.last_poll.map_or(false, |t| t.elapsed() < Duration::from_millis(900)) {
+        if self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
             return;
         }
         self.last_poll = Some(Instant::now());
@@ -192,7 +209,7 @@ impl App {
         // Reload every session only when one was added or removed (folder time changes), after a delete or
         // clean-up (list_at reset), or once a minute. Otherwise just refresh the newest session.
         let stamp = db::sessions_stamp(c);
-        let full = self.sessions.is_empty() || stamp != self.sessions_stamp || self.list_at.map_or(true, |t| t.elapsed() > Duration::from_secs(60));
+        let full = self.sessions.is_empty() || stamp != self.sessions_stamp || self.list_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
         if full {
             self.sessions = db::sessions(c, 500).unwrap_or_default();
             self.summaries = self.sessions.iter().filter_map(|s| Some((s.id, Self::parse_summary(s)?))).collect();
@@ -232,10 +249,22 @@ impl App {
                 self.live.append(&mut new);
                 self.live_offset = off;
             }
-            // Re-analyse the session so far when rows arrived, at most every 5 seconds.
-            if grew && self.live_summary_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
-                self.live_summary = Some(report::summarize(&self.live, None, &[]));
+            // Re-analyse the session so far when rows arrived, at most every 5 seconds, on a background thread
+            // (a long session takes a noticeable moment).
+            if let Some(Ok((id, sm))) = self.live_rx.as_ref().map(|rx| rx.try_recv()) {
+                self.live_rx = None;
+                if id == sid {
+                    self.live_summary = Some(sm);
+                }
+            }
+            if grew && self.live_rx.is_none() && self.live_summary_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
                 self.live_summary_at = Some(Instant::now());
+                let samples = self.live.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send((sid, report::summarize(&samples, None, &[])));
+                });
+                self.live_rx = Some(rx);
             }
         } else {
             self.live_summary = None;
@@ -298,6 +327,33 @@ impl App {
             let _ = tx.send((arg, ok));
         });
         self.agent_rx = Some(rx);
+    }
+
+    /// Starts an update check at most once a day (and at start), when allowed; picks up its result.
+    fn poll_update(&mut self) {
+        if let Some(rx) = &self.update_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.update_rx = None;
+                match r {
+                    Ok(Some(u)) => {
+                        self.update_note = format!("RigPulse {} is ready to install.", u.version);
+                        self.update = Some(u);
+                    }
+                    Ok(None) => self.update_note = "RigPulse is up to date.".into(),
+                    Err(e) => self.update_note = format!("Update check failed: {e}"),
+                }
+            }
+            return;
+        }
+        let due = self.update_at.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600));
+        if self.cfg.check_updates && self.update.is_none() && due && update::applies() {
+            self.update_at = Some(Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::check());
+            });
+            self.update_rx = Some(rx);
+        }
     }
 
     fn poll_agent_cmd(&mut self) {
@@ -414,7 +470,7 @@ impl App {
     }
 
     fn fps_missing(&self) -> bool {
-        self.caps.as_ref().map_or(false, |c| !c.fps_ok)
+        self.caps.as_ref().is_some_and(|c| !c.fps_ok)
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -458,6 +514,24 @@ impl App {
                 self.tab = Tab::Settings;
                 self.report = None;
             }
+            if let Some(u) = self.update.clone() {
+                ui.add_space(10.0);
+                if !u.signed {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Not signed yet").color(MUTED).size(12.0));
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    if widgets::gold_button(ui, &format!("Update to {}", u.version)).on_hover_text("Restarts RigPulse to install the update").clicked() {
+                        match update::run(&u) {
+                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.toast(format!("Couldn't start the update: {e}")),
+                        }
+                    }
+                });
+            }
         });
     }
 }
@@ -468,11 +542,12 @@ impl eframe::App for App {
         self.poll_scan();
         self.poll_perm();
         self.poll_agent_cmd();
+        self.poll_update();
         self.poll_system();
         self.poll_perf(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         // Live data changes once a second; otherwise repaint rarely (input still repaints instantly).
-        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.covers_rx.is_some() || self.agent_rx.is_some() || self.system_rx.is_some() || self.tab == Tab::Performance || self.perm_rx.is_some();
+        let busy = self.live_sid.is_some() || self.tab == Tab::Home || self.scan_rx.is_some() || self.covers_rx.is_some() || self.agent_rx.is_some() || self.update_rx.is_some() || self.system_rx.is_some() || self.tab == Tab::Performance || self.perm_rx.is_some();
         ctx.request_repaint_after(if busy { Duration::from_secs(1) } else { Duration::from_secs(3) });
 
         egui::Panel::left("nav")
@@ -576,10 +651,17 @@ fn local_parts(ms: i64) -> (u16, u16, u16, u16, u16) {
     (local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute)
 }
 
+/// The RigPulse icon for the title bar and taskbar (`assets/rigpulse.png`, the same picture as `rigpulse.ico`).
+fn window_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/rigpulse.png")).map(|i| i.to_rgba8()).unwrap_or_default();
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+}
+
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RigPulse")
+            .with_icon(window_icon())
             // Fits 1366x768 laptops at 125% scaling; content scrolls and tiles wrap below that.
             .with_inner_size([1180.0, 740.0])
             .with_min_inner_size([760.0, 480.0]),

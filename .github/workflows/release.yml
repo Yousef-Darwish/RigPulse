@@ -1,0 +1,131 @@
+name: Release
+
+# Builds RigPulse Setup on every v* tag and puts it on a DRAFT GitHub release (publish it by hand).
+# Run it from the Actions tab (Run workflow) to build Setup without a release; it's kept as a workflow artifact.
+#
+# Code signing (optional until it's set up): with the repository variable SIGNPATH_ORGANIZATION_ID and the
+# secret SIGNPATH_API_TOKEN set, both exes and Setup are signed through SignPath. Without them the build is unsigned.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Setup
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read the version (a tag must match Cargo.toml)
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$v" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag $env:GITHUB_REF_NAME does not match the Cargo.toml version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build both exes with the icon and version details
+        shell: pwsh
+        run: |
+          installer\resources.ps1 -Version ${{ steps.ver.outputs.version }} -OutDir "$env:RUNNER_TEMP\res"
+          cargo rustc --release --locked -p rigpulse --bin rigpulse -- -C "link-arg=$env:RUNNER_TEMP\res\rigpulse.res"
+          cargo rustc --release --locked -p rigpulse-agent --bin rigpulse-agent -- -C "link-arg=$env:RUNNER_TEMP\res\rigpulse-agent.res"
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target\release\rigpulse.exe, target\release\rigpulse-agent.exe out\
+
+      # --- Signing, part 1: the two exes (skipped until SignPath is set up) ---
+      - name: Upload the exes for signing
+        if: env.SIGN == 'true'
+        id: unsigned-exes
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exes
+          path: out/*.exe
+      - name: Sign the exes
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'RigPulse' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned-exes.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: out
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          & $iscc.FullName /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DBinDir=$PWD\out" installer\rigpulse.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+
+      # --- Signing, part 2: Setup ---
+      - name: Upload Setup for signing
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/RigPulse-Setup-*.exe
+      - name: Sign Setup
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'RigPulse' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\RigPulse-Setup-*.exe |
+            ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
+            Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Keep Setup as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RigPulse-Setup-${{ steps.ver.outputs.version }}
+          path: |
+            dist/RigPulse-Setup-*.exe
+            dist/SHA256SUMS.txt
+
+      - name: Put Setup on a draft release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @((Get-ChildItem dist\RigPulse-Setup-*.exe).FullName) + 'dist\SHA256SUMS.txt'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files --draft --title "RigPulse ${{ steps.ver.outputs.version }}" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'gh release failed' }

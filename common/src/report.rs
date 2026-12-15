@@ -89,6 +89,9 @@ fn ranges(a: &[&Sample], step_ms: i64, bad: impl Fn(&Sample) -> bool, gap_ms: i6
     out
 }
 
+/// A background app's (name, average CPU %, peak RAM GB), as `top_bg` lists them.
+pub type BgApp = (String, f64, f64);
+
 /// Router ping at or above this (ms) counts as a local network spike.
 const LOCAL_SPIKE_MS: f64 = 30.0;
 
@@ -120,12 +123,12 @@ fn ram_total_gb(a: &[&Sample]) -> Option<f64> {
 /// Ranges where the router ping spiked or got no reply (only when the router answers pings at all).
 fn local_spikes(a: &[&Sample], step_ms: i64) -> Vec<(i64, i64, Vec<usize>)> {
     let pinged = a.iter().any(|s| s.ping_gw.is_some());
-    ranges(a, step_ms, |s| pinged && s.ping_gw.map_or(true, |p| p >= LOCAL_SPIKE_MS), 3_000, 2_000)
+    ranges(a, step_ms, |s| pinged && s.ping_gw.is_none_or(|p| p >= LOCAL_SPIKE_MS), 3_000, 2_000)
 }
 
 /// A second where the CPU ran below 75% of its peak clock while drawing its usual power: a power cap set the speed.
 fn power_held(s: &Sample, peak_mhz: f64, w50: f64) -> bool {
-    s.cpu_mhz.map_or(false, |m| m < peak_mhz * POWER_HELD_SHARE) && s.cpu_w.map_or(false, |w| w >= w50 * 0.9)
+    s.cpu_mhz.is_some_and(|m| m < peak_mhz * POWER_HELD_SHARE) && s.cpu_w.is_some_and(|w| w >= w50 * 0.9)
 }
 
 fn dur(ms: i64) -> String {
@@ -141,19 +144,19 @@ fn events(sm: &Summary, a: &[&Sample], ram_full: f64, step_ms: i64) -> Vec<Event
     };
     let typical = pct(&mut a.iter().filter_map(|s| s.fps).collect::<Vec<_>>(), 0.5);
     if let Some(med) = typical.filter(|m| *m > 30.0) {
-        for r in ranges(a, step_ms, |s| s.fps.map_or(false, |f| f < med * 0.7), 3_000, 10_000) {
+        for r in ranges(a, step_ms, |s| s.fps.is_some_and(|f| f < med * 0.7), 3_000, 10_000) {
             let low = r.2.iter().filter_map(|&i| a[i].fps).fold(f64::MAX, f64::min);
             let d = format!("FPS stayed below {:.0} (70% of your typical {med:.0}) for {} and fell to {low:.0}.", med * 0.7, dur(r.1 - r.0));
             push(&mut ev, "fps_drop", Severity::Warn, "FPS drop", d, &r);
         }
     }
     let stutter_ft = stutter_ms(sm.fps_avg);
-    for r in ranges(a, step_ms, |s| s.ft_max.map_or(false, |m| m > stutter_ft), 20_000, 1).into_iter().filter(|r| r.2.len() >= 3) {
+    for r in ranges(a, step_ms, |s| s.ft_max.is_some_and(|m| m > stutter_ft), 20_000, 1).into_iter().filter(|r| r.2.len() >= 3) {
         let worst = r.2.iter().filter_map(|&i| a[i].ft_max).fold(0.0, f64::max);
         let d = format!("{} stutters within {}; the longest frame took {worst:.0} ms.", r.2.len(), dur(r.1 - r.0));
         push(&mut ev, "stutter", Severity::Warn, "Stutter burst", d, &r);
     }
-    for r in ranges(a, step_ms, |s| s.ram.map_or(false, |v| v >= ram_full), 5_000, 30_000) {
+    for r in ranges(a, step_ms, |s| s.ram.is_some_and(|v| v >= ram_full), 5_000, 30_000) {
         let peak = r.2.iter().filter_map(|&i| a[i].ram).fold(0.0, f64::max);
         push(&mut ev, "ram", Severity::Warn, "High RAM use", format!("Memory stayed at {ram_full:.0}%+ (nearly full for this PC) for {} (peak {peak:.0}%).", dur(r.1 - r.0)), &r);
     }
@@ -186,7 +189,7 @@ fn events(sm: &Summary, a: &[&Sample], ram_full: f64, step_ms: i64) -> Vec<Event
             push(&mut ev, "cpu_power", Severity::Warn, "CPU at its power limit", d, &r);
         }
     }
-    for r in ranges(a, step_ms, |s| s.gpu_reasons.map_or(false, |g| (g as u64) & gpu_reason::THERMAL_ANY != 0), 5_000, 10_000) {
+    for r in ranges(a, step_ms, |s| s.gpu_reasons.is_some_and(|g| (g as u64) & gpu_reason::THERMAL_ANY != 0), 5_000, 10_000) {
         push(&mut ev, "gpu_thermal", Severity::Bad, "GPU thermal throttling", format!("The GPU slowed itself for heat for {}.", dur(r.1 - r.0)), &r);
     }
     ev.sort_by_key(|e| e.start_t);
@@ -252,7 +255,7 @@ fn col(samples: &[&Sample], f: impl Fn(&Sample) -> Option<f64>) -> Vec<f64> {
 
 /// Seconds that count for analysis: game in front and actually rendering (excludes alt-tab and loading).
 pub fn analysed(s: &Sample) -> bool {
-    s.fg && s.fps.map_or(false, |f| f >= 20.0)
+    s.fg && s.fps.is_some_and(|f| f >= 20.0)
 }
 
 pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f64, f64)]) -> Summary {
@@ -333,7 +336,7 @@ pub fn summarize(all: &[Sample], hist: Option<&FrameHist>, top_bg: &[(String, f6
 /// Analysed samples as the report uses them (also for the breakdown tables in the window). Games that don't present
 /// through DXGI (OpenGL, some Vulkan) have no FPS; then all in-focus time is analysed.
 pub fn analysed_samples(all: &[Sample]) -> Vec<&Sample> {
-    let has_fps = all.iter().any(|s| s.fps.map_or(false, |f| f > 0.0));
+    let has_fps = all.iter().any(|s| s.fps.is_some_and(|f| f > 0.0));
     all.iter().filter(|s| if has_fps { analysed(s) } else { s.fg }).collect()
 }
 
@@ -475,7 +478,7 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
             });
         }
     }
-    let limited = share(a, |s| s.cpu_limit.map_or(false, |l| l < 99.0));
+    let limited = share(a, |s| s.cpu_limit.is_some_and(|l| l < 99.0));
     if limited > 0.2 {
         f.push(Finding {
             severity: Severity::Warn,
@@ -486,9 +489,9 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
     }
 
     // 3. GPU throttling.
-    let busy: Vec<&Sample> = a.iter().copied().filter(|s| s.gpu.map_or(false, |g| g >= 80.0)).collect();
-    let thermal = share(&busy, |s| s.gpu_reasons.map_or(false, |r| (r as u64) & gpu_reason::THERMAL_ANY != 0));
-    let power = share(&busy, |s| s.gpu_reasons.map_or(false, |r| (r as u64) & gpu_reason::SW_POWER_CAP != 0));
+    let busy: Vec<&Sample> = a.iter().copied().filter(|s| s.gpu.is_some_and(|g| g >= 80.0)).collect();
+    let thermal = share(&busy, |s| s.gpu_reasons.is_some_and(|r| (r as u64) & gpu_reason::THERMAL_ANY != 0));
+    let power = share(&busy, |s| s.gpu_reasons.is_some_and(|r| (r as u64) & gpu_reason::SW_POWER_CAP != 0));
     if busy.len() > 10 && thermal > 0.1 {
         f.push(Finding {
             severity: Severity::Bad,
@@ -610,7 +613,7 @@ fn diagnose(sm: &mut Summary, a: &[&Sample], top_bg: &[(String, f64, f64)], inte
     if f.iter().all(|x| x.severity <= Severity::Info) {
         f.push(Finding { severity: Severity::Good, title: "No problems found".into(), detail: "Nothing held this session back beyond the normal limiter.".into(), fix: None });
     }
-    f.sort_by(|x, y| y.severity.cmp(&x.severity));
+    f.sort_by_key(|x| std::cmp::Reverse(x.severity));
     sm.findings = f;
 }
 

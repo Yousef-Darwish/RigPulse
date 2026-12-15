@@ -18,7 +18,7 @@ impl Default for FrameHist {
 
 impl FrameHist {
     pub fn add(&mut self, ms: f64) {
-        if !(ms > 0.0) {
+        if ms.is_nan() || ms <= 0.0 {
             return;
         }
         let i = ((ms / BIN_MS) as usize).min(BINS);
@@ -59,7 +59,7 @@ impl FrameHist {
 }
 
 /// Percentile of a small slice of frame times (used for the rolling 60 s window).
-pub fn slice_low_fps(frames_ms: &mut Vec<f64>, pct: f64) -> Option<f64> {
+pub fn slice_low_fps(frames_ms: &mut [f64], pct: f64) -> Option<f64> {
     if frames_ms.is_empty() {
         return None;
     }

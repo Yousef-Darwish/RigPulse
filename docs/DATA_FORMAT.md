@@ -17,7 +17,8 @@ RigPulse records game performance on Windows. This file tells a person or an AI 
 | `caps.json` | What works on this PC: `fps_ok` (frame capture allowed), `gpu_source` (`nvml` = NVIDIA full detail, `pdh` = any GPU, usage only, `none`), `gpu_name`, `cpu_power`. Explains empty columns |
 | `agent.log` | Collector log: start, game detected, session ended, apps closed or left running, Wi-Fi resets, errors. Over 1 MB it is renamed `agent.old.log` and a new one starts |
 | `wifi-resets.log` | Only with the Wi-Fi auto-reset add-on: one line per reset, `<Unix ms> <network name>` |
-| `bin\` | The installed programs (`rigpulse.exe`, `rigpulse-agent.exe`), copied there by **Install & start** |
+| `bin\` | Only for copies built from source: the programs (`rigpulse.exe`, `rigpulse-agent.exe`) copied there by **Install & start**. RigPulse Setup installs into `%LOCALAPPDATA%\Programs\RigPulse` instead and removes an old `bin\` |
+| `update\` | A downloaded update's `RigPulse-Setup-<version>.exe` while it waits for **Update to …**; deleted when the window next starts |
 | `closed.json` | Only while a game runs: apps closed for it (`exe`, `path`), so they are reopened even if the collector stops mid-game. Deleted once they are reopened |
 | `config.bad.json` | A copy of a `config.json` that couldn't be read (RigPulse used default settings instead). Fix it and copy it back, or delete it |
 | `sessions\<id>\` | One folder per game session. `<id>` = start time in Unix ms |

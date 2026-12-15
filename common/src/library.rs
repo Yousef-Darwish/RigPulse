@@ -88,7 +88,7 @@ impl Library {
                 out.push(g);
             }
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         self.games = out;
         self.scanned_ms = crate::now_ms();
         new
@@ -179,7 +179,7 @@ fn find_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
             files.push(p);
         }
     }
-    names.iter().find_map(|n| files.iter().find(|f| f.file_name().map_or(false, |x| x.eq_ignore_ascii_case(n))).cloned())
+    names.iter().find_map(|n| files.iter().find(|f| f.file_name().is_some_and(|x| x.eq_ignore_ascii_case(n))).cloned())
 }
 
 /// Largest image in a folder whose name contains one of `hints` (Xbox/GOG logos and icons).
@@ -241,7 +241,7 @@ fn steam(v: &mut Vec<Game>) {
             if let (Some(name), Some(dir)) = (name, dir) {
                 if !SKIP.iter().any(|s| name.starts_with(s)) {
                     let art = steam_art(&appid);
-                    let kind = if art.as_ref().map_or(false, |p| p.to_string_lossy().contains("header")) { "wide" } else { "cover" };
+                    let kind = if art.as_ref().is_some_and(|p| p.to_string_lossy().contains("header")) { "wide" } else { "cover" };
                     let mut g = with_art(game(&name, "Steam", &apps.join("common").join(dir).to_string_lossy()), art, kind);
                     g.steam_appid = appid.clone();
                     v.push(g);
@@ -283,7 +283,7 @@ fn epic(v: &mut Vec<Game>) {
     let dir = program_data().join("Epic").join("EpicGamesLauncher").join("Data").join("Manifests");
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
-        if e.path().extension().map_or(true, |x| x != "item") {
+        if e.path().extension().is_none_or(|x| x != "item") {
             continue;
         }
         let Ok(j) = std::fs::read_to_string(e.path()).map(|s| serde_json::from_str::<serde_json::Value>(&s)) else { continue };

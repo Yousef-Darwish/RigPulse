@@ -52,6 +52,12 @@ impl App {
                 "      For games whose launcher keeps no cover on this PC, the window fetches one once from the Microsoft Store \
                  catalogue or Steam (only the game's name or Steam id is sent) and keeps it in RigPulse\\art.",
             ));
+            changed |= ui.checkbox(&mut self.cfg.check_updates, "Check for RigPulse updates").changed();
+            ui.label(muted(if self.update_note.is_empty() {
+                "      Once a day the window asks GitHub whether a newer RigPulse is out; nothing about you or this PC is sent. Copies installed with RigPulse Setup only."
+            } else {
+                &self.update_note
+            }));
             ui.add_space(4.0);
             ui.label(muted("Extra games outside any launcher (exe name). Also a fallback if a game's anti-cheat hides its install folder."));
             changed |= edit_list(ui, "games", &mut self.cfg.games, &mut self.new_game, "e.g. javaw.exe");
@@ -96,7 +102,7 @@ impl App {
 
         section_title(ui, "Storage");
         card(ui, |ui| {
-            if self.storage_at.map_or(true, |t| t.elapsed() > Duration::from_secs(10)) {
+            if self.storage_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                 if let Some(c) = &self.store {
                     self.storage = db::storage(c);
                 }

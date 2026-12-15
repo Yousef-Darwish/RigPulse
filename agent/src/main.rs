@@ -36,6 +36,7 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("--install") => return report_result(install::install()),
         Some("--uninstall") => return report_result(install::uninstall()),
+        Some("--stop") => return report_result(install::stop()),
         Some("--probe") => return probe(args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0)),
         Some("--reanalyze") => return reanalyze(),
         Some("--allow-fps") => {
@@ -354,7 +355,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
             fps = Some(stamps.len() as f64 / dt.max(0.001));
             ft_max = fts.iter().copied().reduce(f64::max);
             window.extend(fts.iter().map(|ms| (t, *ms)));
-            while window.front().map_or(false, |(wt, _)| t - wt > 60_000) {
+            while window.front().is_some_and(|(wt, _)| t - wt > 60_000) {
                 window.pop_front();
             }
             if fg && fps.unwrap_or(0.0) >= 20.0 {
@@ -398,7 +399,7 @@ fn record(store: &db::Store, cfg: &Config, found: &Found) {
             gpu_vram_gb: g.vram_gb,
         };
         let _ = out.write_sample(&s);
-        if tick % procs_every == 0 {
+        if tick.is_multiple_of(procs_every) {
             if let Some(bg) = bg.as_mut() {
                 let _ = out.write_procs(t, &bg.top(pid, 6));
             }

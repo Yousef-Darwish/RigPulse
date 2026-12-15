@@ -13,11 +13,16 @@ use std::path::PathBuf;
 
 /// `%USERPROFILE%\RigPulse`. Not under AppData on purpose: packaged (MSIX) apps get AppData writes
 /// redirected into their private storage, which would split the collector and UI onto different folders.
+/// Created on first use; worked out once per run.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("RigPulse");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("RigPulse");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 pub fn config_path() -> PathBuf {

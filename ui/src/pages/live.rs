@@ -36,7 +36,8 @@ impl App {
 
         let ghz = |m: Option<f64>| fmt_opt(m.map(|v| v / 1000.0), 2, " GHz");
         let cols = if ui.available_width() > 900.0 { 4 } else { 2 };
-        let cards: Vec<Box<dyn Fn(&mut egui::Ui)>> = vec![
+        type Card<'a> = Box<dyn Fn(&mut egui::Ui) + 'a>;
+        let cards: Vec<Card> = vec![
             Box::new(|ui: &mut egui::Ui| {
                 card(ui, |ui| {
                     ui.label(RichText::new("FPS").size(18.0).strong());

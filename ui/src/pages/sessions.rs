@@ -41,7 +41,7 @@ impl App {
             .filter(|(s, sm)| {
                 q.is_empty()
                     || s.game.to_lowercase().contains(&q)
-                    || sm.as_ref().map_or(false, |sm| {
+                    || sm.as_ref().is_some_and(|sm| {
                         sm.limiter.to_lowercase().contains(&q) || sm.findings.iter().any(|f| f.title.to_lowercase().contains(&q))
                     })
             })

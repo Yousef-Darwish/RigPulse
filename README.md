@@ -36,6 +36,7 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 - **Game library:** your games as cover cards with play counts and a per-game *Record* switch. Covers come from the launchers' own files, or are downloaded once if a launcher keeps none.
 - **Game-time actions:** optionally closes chosen apps (such as OneDrive) while a game runs and reopens them afterwards. Apps with a window are asked to close politely and are left alone if they don't.
 - **Optional add-ons:** off until you turn them on. Wi-Fi auto-reset turns Wi-Fi off and on again (like the Wi-Fi switch in Windows Settings) when neither your router nor the internet has answered for 1.5 seconds, even if Windows still shows Wi-Fi as connected.
+- **Proper Windows install:** a per-user Setup with no admin prompt, listed in Installed apps with an uninstaller. The window checks GitHub for updates once a day and installs them on request.
 - **Small footprint:** the idle collector checks for a game every 2 seconds and uses about 7 MB of memory. The window's live readings run only while Home (CPU, GPU and RAM) or the Performance page (everything) is open.
 
 ## Documentation
@@ -43,7 +44,7 @@ It was built as a lighter alternative to Electron-based optimiser apps, after on
 | Guide | For | Covers |
 | --- | --- | --- |
 | [Data format](docs/DATA_FORMAT.md) | Anyone analysing sessions, including AI agents | Every file and column, the summary fields, and how the verdict is worked out |
-| [Install guide](docs/INSTALL.md) | Windows release users | Downloading, installing, enabling FPS capture, removing |
+| [Install guide](docs/INSTALL.md) | Windows release users | Setup, enabling FPS capture, updates, uninstalling |
 
 ## How it works
 
@@ -69,6 +70,10 @@ The two programs never talk directly: the collector writes files and the window 
 
 ## Getting started
 
+### Download
+
+Download `RigPulse-Setup-<version>.exe` from [Releases](https://github.com/Yousef-Darwish/RigPulse/releases) and run it. It installs for your account only (no admin prompt), starts the collector and adds RigPulse to the Start menu. The [install guide](docs/INSTALL.md) has the details. The rest of this section is for building from source.
+
 ### Requirements
 
 - Windows 11, 64-bit. Windows 10 64-bit should work but hasn't been tested.
@@ -88,7 +93,7 @@ The two programs are `target\release\rigpulse.exe` (the window) and `target\rele
 > [!TIP]
 > To keep build output outside the project folder, create `.cargo\config.toml` with `[build]` and `target-dir = "C:/path/to/build"`. The file is ignored by git.
 
-### Install and run
+### Install and run (from source)
 
 1. Start `rigpulse.exe`.
 2. Click **Install & start**. This copies both programs to `%USERPROFILE%\RigPulse\bin`, adds a Startup shortcut for the collector and a Start menu shortcut for the window, and starts the collector. No admin rights are needed.
@@ -100,6 +105,22 @@ The two programs are `target\release\rigpulse.exe` (the window) and `target\rele
 ```powershell
 cargo test --workspace
 ```
+
+GitHub Actions runs the build, the tests and Clippy (warnings fail the build) on every push.
+
+### Release
+
+Bump `version` in `Cargo.toml`, commit, then push a matching tag:
+
+```powershell
+git tag v0.3.0
+```
+
+```powershell
+git push origin v0.3.0
+```
+
+The [Release workflow](.github/workflows/release.yml) tests and builds both exes with their icon and version details, builds `RigPulse-Setup-<version>.exe` with [Inno Setup](https://jrsoftware.org/isinfo.php) from [`installer/rigpulse.iss`](installer/rigpulse.iss), writes `SHA256SUMS.txt`, and puts both on a **draft** release to check and publish. Code signing through SignPath switches on once the repository variable `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` are set.
 
 ## Configuration
 
@@ -117,6 +138,7 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | `keep_days` | `90` | Delete sessions older than this (0 = keep forever) |
 | `max_storage_mb` | `500` | Delete the oldest sessions past this total size (0 = no limit) |
 | `download_covers` | `true` | Let the window fetch a cover for games whose launcher keeps none |
+| `check_updates` | `true` | Let the window ask GitHub once a day for a newer RigPulse (Setup-installed copies only) |
 | `addons.wifi_reset` | `false` | Wi-Fi auto-reset (the **Add-ons** page). The collector pings about four times a second while it's on |
 
 ## Usage
@@ -140,7 +162,8 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 
 | Command | Does |
 | --- | --- |
-| `rigpulse-agent.exe --install` / `--uninstall` | What the window's install and remove buttons run. Uninstalling keeps your data |
+| `rigpulse-agent.exe --install` / `--uninstall` | What the window's install and remove buttons run. Uninstalling keeps your data. In a copy installed by Setup, `--install` only adds the Startup shortcut and starts the collector |
+| `rigpulse-agent.exe --stop` | Stops running collectors and reopens apps they closed (Setup runs it before replacing files) |
 | `rigpulse-agent.exe --allow-fps "DOMAIN\user"` | Adds the account to *Performance Log Users* (needs admin; the window runs it through the admin prompt) |
 | `rigpulse-agent.exe --reanalyze` | Rebuilds every session report with the current rules |
 | `rigpulse-agent.exe --probe <pid>` | Prints 5 seconds of sensor readings for one process |
@@ -197,8 +220,12 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 | [`ui/src/monitor.rs`](ui/src/monitor.rs) | Live readings for Home's bars and the Performance page |
 | [`ui/src/system.rs`](ui/src/system.rs) | Hardware detection for the System page |
 | [`ui/src/covers.rs`](ui/src/covers.rs) | Downloading missing game covers |
+| [`ui/src/update.rs`](ui/src/update.rs) | Update check: latest release, download, checksum and signature |
+| [`ui/src/net.rs`](ui/src/net.rs) | HTTPS downloads through Windows' WinINet |
+| [`installer/`](installer) | Inno Setup script, wizard images, and the resource script for release builds |
+| [`.github/workflows/`](.github/workflows) | CI (build, test, lint) and Release (Setup on a draft release) |
 | [`ui/src/pages/`](ui/src/pages) | One file per page |
-| [`ui/assets/fonts/`](ui/assets/fonts) | Inter font, built into the window |
+| [`ui/assets/`](ui/assets) | RigPulse icon and the Inter font, built into the window |
 
 </details>
 
@@ -207,17 +234,18 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 
 ```
 .
-├── .github/                screenshots for this README
+├── .github/                README screenshots; workflows/ ci.yml, release.yml
 ├── agent/
 │   └── src/                frames, install, main, ping, procs, sensors, wifi_reset
 ├── common/
 │   └── src/                config, db, hist, lib, library, nvidia, pdh, procs, report
 ├── docs/                   DATA_FORMAT.md, INSTALL.md, diagrams/
+├── installer/              rigpulse.iss, resources.ps1, wizard images
 ├── ui/
-│   ├── assets/fonts/       Inter-Regular.otf, Inter-SemiBold.otf, OFL.txt
+│   ├── assets/             rigpulse.ico, rigpulse.png; fonts/ Inter-Regular.otf, Inter-SemiBold.otf, OFL.txt
 │   └── src/
 │       ├── pages/          addons, home, library, live, performance, sessions, settings, system
-│       └── charts, covers, main, monitor, system, theme, widgets
+│       └── charts, covers, main, monitor, net, system, theme, update, widgets
 ├── Cargo.toml
 ├── LICENSE
 └── README.md
@@ -231,11 +259,12 @@ Settings are changed on the **Settings** page and saved to `%USERPROFILE%\RigPul
 - **Normal user rights:** the collector runs as you. Admin is asked for once, only to allow FPS capture.
 - **No telemetry:** nothing about your sessions or PC leaves it. The collector's only network traffic is ping packets to your router and 1.1.1.1: once a second while recording, and about four times a second while the Wi-Fi auto-reset add-on is on. That add-on can also turn your Wi-Fi off and on.
 - **Cover downloads:** the window fetches a cover only for games with none on disk, sending just the game's name (Microsoft Store catalogue) or Steam app id (Steam's image server). This can be turned off in Settings.
+- **Update check:** the window asks GitHub's public API once a day for the latest release (no data about you is sent), and installs an update only when you click it, after checking its SHA-256 and signature. Turn it off in Settings.
 - **Local data:** sessions, settings and covers are plain files in `%USERPROFILE%\RigPulse`; delete the folder to remove everything.
 - **No scripts:** install, shortcuts and closing apps use Windows APIs directly; RigPulse launches no PowerShell or command prompt.
 
 > [!NOTE]
-> The programs aren't code-signed yet, so Windows SmartScreen warns on first run and Smart App Control may block them. Signing the builds is the planned fix.
+> Releases aren't code-signed yet, so Windows SmartScreen warns on first run and Smart App Control may block them. Signing through SignPath is set up in the release workflow and switches on once the project is approved.
 
 ## Credits
 

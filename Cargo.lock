@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "rigpulse"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui_plot",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "rigpulse-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ferrisetw",
  "rigpulse-common",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "rigpulse-common"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nvml-wrapper",
  "serde",

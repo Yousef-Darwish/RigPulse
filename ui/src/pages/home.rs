@@ -10,7 +10,7 @@ use rigpulse_common::{db, report::Severity};
 enum Action {
     Install,
     AllowFps,
-    OpenReport(db::Session),
+    OpenReport(Box<db::Session>),
     CloseApp(String),
 }
 
@@ -52,12 +52,12 @@ impl App {
                         title: f.title.clone(),
                         detail: f.fix.clone().unwrap_or_else(|| f.detail.clone()),
                         button: "View report",
-                        action: Action::OpenReport(s.clone()),
+                        action: Action::OpenReport(Box::new(s.clone())),
                     });
                 }
             }
             // Busy background apps not already closed during games: one click adds them.
-            if self.home_bg.as_ref().map_or(true, |(id, _)| *id != s.id) {
+            if self.home_bg.as_ref().is_none_or(|(id, _)| *id != s.id) {
                 let top = self.store.as_ref().and_then(|c| db::top_procs(c, s.id, 6).ok()).unwrap_or_default();
                 self.home_bg = Some((s.id, top));
             }
